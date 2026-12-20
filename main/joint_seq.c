@@ -86,7 +86,15 @@ bool joint_arm_update(joint_arm_t *a, int ch, bool button_down, uint32_t dt_ms)
     if (ch == JOINT_ARM_KEY) {
         return true;
     }
-    a->held_ms = button_down ? a->held_ms + dt_ms : 0;
+    if (!button_down) {
+        a->seen_released = true;
+        a->held_ms = 0;
+        return false;
+    }
+    if (!a->seen_released) {
+        return false;                   /* pressed since boot: stuck, shorted or floating */
+    }
+    a->held_ms += dt_ms;
     return a->held_ms >= JOINT_ARM_HOLD_MS;
 }
 

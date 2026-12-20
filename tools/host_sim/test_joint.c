@@ -241,6 +241,16 @@ static void test_arming(void)
     CHECK(!armed, "a release must restart the 1 s count");
     for (int t = 0; t < 100; t += 10) armed |= joint_arm_update(&b, -1, true, 10);
     CHECK(armed, "1 s held must arm");
+
+    /* A button that reads pressed from the start (stuck, shorted, a floating pin, or QEMU, which reads
+     * GPIO 0 low) must never arm: a press only counts once the button has been seen released. */
+    joint_arm_t c = {0};
+    armed = false;
+    for (int t = 0; t < 3000; t += 10) armed |= joint_arm_update(&c, -1, true, 10);
+    CHECK(!armed, "a button held since boot must not arm");
+    armed |= joint_arm_update(&c, -1, false, 10);
+    for (int t = 0; t < 1000; t += 10) armed |= joint_arm_update(&c, -1, true, 10);
+    CHECK(armed, "after a release, 1 s held must arm");
 }
 
 int main(void)

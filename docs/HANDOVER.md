@@ -5,8 +5,9 @@ This file records everything found and changed in the joint-controller firmware 
 Claude Code without the conversations it came from. [CLAUDE.md](../CLAUDE.md) is the short orientation;
 [TUNING.md](../TUNING.md) is the procedure at the arm.
 
-**Status, December 2026:** the firmware builds with ESP-IDF v6.1 in every mode without warnings, its control
-code passes unit tests and a PC simulator, and **none of the new code has run on the real arm**. All of it was
+**Status, December 2026:** the firmware builds with ESP-IDF v6.1 in every mode without warnings, boots and
+arms correctly in QEMU (an emulated ESP32-S3), its control code passes unit tests and a PC simulator, and **none
+of the new code has run on the real arm**. All of it was
 written and reviewed with Claude (an AI assistant); no human engineer has reviewed it yet.
 
 ## Contents
@@ -48,7 +49,8 @@ All on the fork `github.com/jdengelbronner-source/robot_arm`. Upstream is `githu
 | `53e2111` | `claude/controller-fixes` | `fit_plant.py`, `plot_moves.py`, `tools/host_sim` |
 | `193c52a` | `claude/controller-fixes` | `TUNING.md`; README modes section |
 | `c5076ef` | `claude/safety-fixes` | Arming, IDLE default, saturation trip, anti-windup, measured dt, configurable thresholds, unit tests |
-| (this file) | `claude/safety-fixes` | `CLAUDE.md`, `docs/HANDOVER.md` |
+| `c768734` | `claude/safety-fixes` | `CLAUDE.md`, `docs/HANDOVER.md` |
+| (next) | `claude/safety-fixes` | Arm button must be seen released first; `tools/qemu_run.py`; QEMU and PCNT results in this file |
 
 The fork's `master` has the review and first-round branches merged (pull requests #1 and #2). **Use
 `claude/safety-fixes`**: the first-round code moves the motor on every reset without arming.
@@ -128,7 +130,7 @@ check (section 7).
 | I3 | Placeholder plant values accepted silently | **Fixed**: CONTROL needs `JOINT_PLANT_MEASURED 1` to build |
 | I4 | On a panic the MCPWM keeps its last duty until the chip resets (about 1 s while the backtrace prints) | **Open** (section 8) |
 | I5 | Speed assumed exactly 1 ms per tick; a skipped tick doubled it | **Fixed**: measured dt, clamped to 0.25–5 ms |
-| I6 | Possible PCNT accumulation race: a read in the window between the counter wrap and the overflow ISR is off by 10000 counts | **Open**; fails safe (a false travel/following trip) |
+| I6 | Possible PCNT accumulation race: a read in the window between the counter wrap and the overflow ISR is off by 10000 counts | **Closed for ESP-IDF 6.1**: the driver compensates a pending overflow (section 7) |
 | I7 | The over-current trip was described as a current trip; it only fires at high PWM | **Documented**; protection itself still weak (section 8) |
 | I8 | Stall and reversed thresholds hard-coded; a joint needing ≥50% PWM to hold would false-trip | **Fixed**: settings in `joint_config.h` |
 | I9 | The ADC task may use a whole core: two I2C transactions per sample at 3300 samples/s, priority 9 | **Open** (section 8) |
@@ -167,6 +169,8 @@ Commit `c5076ef` on `claude/safety-fixes`.
 | **`#FAULT` reports `during=move` or `during=hold`**; `plot_moves.py` words it accordingly | `joint_seq.c`, `plot_moves.py` | tests in `test_unstable_loop_trips`, `test_reversed_encoder_trips` |
 | **Docs:** untested-hardware warning, arming, IDLE, new trips, the over-current trip's limits, bench supply advice | `TUNING.md`, `README.md` | — |
 | **`make test`** target; `host_sim` builds with any C11 compiler | `tools/host_sim/Makefile`, `test_joint.c` | — |
+| **The arm button counts only after it was seen released.** QEMU reads GPIO 0 low, and the first version armed itself 1 s after boot with no input; a stuck, shorted or floating pin on the arm would do the same | `joint_seq.c` `joint_arm_update()` | `test_arming` (fails on the earlier version) |
+| **`tools/qemu_run.py`**: runs the built firmware in QEMU and types into its console at set times | `tools/` | — |
 
 ## 7. How it was verified
 
@@ -184,9 +188,26 @@ On a Windows PC, December 2026:
   `JOINT_PLANT_MEASURED 1` all build with **0 warnings**; CONTROL with the placeholders stops with the intended
   `#error`. Firmware about 229 KB, 78% of the app partition free.
 
-**Not verified:** anything on the board or the arm. In particular: that `read()` on stdin returns the typed
-`g` with the UART console (`CONFIG_ESP_CONSOLE_UART_DEFAULT`; USB-Serial-JTAG is only the secondary console,
-which does not take input), GPIO 0 as an input after boot on this PCB, the TB9051FTG's behaviour at boot and in
+- **QEMU** (ESP-IDF's `qemu-xtensa` 9.2.2, emulated ESP32-S3, driven by `tools/qemu_run.py`):
+  - IDLE: boots, prints the settings and `encoder count 0`, reports the missing ADS1015, never arms.
+  - IDENTIFY: waits, repeating the arming prompt every 5 s; `x` + Enter does nothing; `g` arms within 10 ms;
+    countdown; with the ADS1015 missing it trips `adc_stale` at the first sample, before any PWM. With the
+    current checks off it logs all 2101 samples, `status=ok`, no watchdog warning.
+  - CONTROL (`JOINT_PLANT_MEASURED 1`, current checks off): arms, holds, starts move 1; QEMU's encoder never
+    counts, so `stalled` trips 114 ms into the move and `#FAULT ... during=move` is printed.
+  - The first version of the arming code armed itself at 1.0 s with no input, because QEMU reads GPIO 0 low.
+    Fixed (section 6) and re-run: it then waits for `g`.
+  - QEMU's timing is not real time (ticks 0.02 to 3.4 ms apart, median 0.98 ms): it says nothing about timing
+    on the chip.
+- **PCNT (I6):** in ESP-IDF 6.1, `pcnt_unit_get_count()` (`components/esp_driver_pcnt/src/pulse_cnt.c`) reads
+  the hardware count inside the same spinlock the overflow ISR takes, and adds a pending (not yet handled)
+  overflow when the count is past half the limit. The driver's own caveat is a second overflow between two
+  register reads, which at ±10000 limits would need over 10000 counts in about a microsecond. No race on 6.1;
+  re-check if moving to an older ESP-IDF.
+
+**Not verified:** anything on the board or the arm. In particular: the BOOT button on this PCB (GPIO 0 as an
+input after boot), that the friend's monitor is on the UART console port (typed input reaches the firmware only
+there: `CONFIG_ESP_CONSOLE_UART_DEFAULT`; USB-Serial-JTAG is the secondary console, output only), the TB9051FTG's behaviour at boot and in
 a panic, real encoder noise, gearbox backlash and compliance, gravity, supply sag, I2C timing.
 
 ## 8. Open issues
@@ -205,14 +226,13 @@ Roughly in order of risk.
    that the panic path (or a reset) pulls low. Check the PCB: does the TB9051FTG's EN/ENB come from a GPIO?
 4. **ADC task CPU load (I9).** Measure on the board (task watchdog warnings, `vTaskGetRunTimeStats`). If it's
    a problem: read the conversion register without rewriting the pointer each time, or drop to 1600 samples/s.
-5. **PCNT wrap race (I6).** Check the ESP-IDF 6.1 `pcnt_unit_get_count()` source for how it combines the
-   hardware count with the accumulated overflow. If it isn't atomic, read twice or widen the limits.
-6. **Arming over the console.** If typing `g` does nothing on the friend's board, the console input isn't
-   reaching stdin (for example, the monitor is on the USB-Serial-JTAG port). The BOOT button works regardless.
-7. **CONTROL is a test harness, not the arm's controller.** It runs fixed out-and-back moves. Driving
+5. **Arming over the console.** Verified in QEMU on the UART console. If typing `g` does nothing on the
+   friend's board, the monitor is probably on the USB-Serial-JTAG port, which is output only; use the BOOT
+   button (press it after the prompt appears; a button held since boot is ignored).
+6. **CONTROL is a test harness, not the arm's controller.** It runs fixed out-and-back moves. Driving
    `joint_ctrl` from `motion_control.c` (targets from BLE, timing across joints, planning a move only after the
    last one ends, trips kept on) is design work nobody has started.
-8. **Smaller items:** M4, M5, M8, M10, M11, M12 in section 5.
+7. **Smaller items:** M4, M5, M8, M10, M11, M12 in section 5.
 
 ## 9. Next steps, in order
 

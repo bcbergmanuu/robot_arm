@@ -27,6 +27,9 @@ make test                             # unit tests: test_joint.c against main/jo
 make && ./host_sim ident > id.txt     # simulated identification run
 ./host_sim control --wc=120 > c.txt   # simulated closed-loop run; options listed at the top of host_sim.c
 
+# Emulator (ESP-IDF env + `python $IDF_PATH/tools/idf_tools.py install qemu-xtensa`): no motor, encoder or ADS1015
+python tools/qemu_run.py build 20 "2:g"   # boot in QEMU, type g at 2 s, print 20 s of output
+
 # Analysis (Python 3 with numpy, scipy, matplotlib)
 python tools/fit_plant.py id.txt      # fits K, tau, dead time, friction; prints the lines for joint_config.h
 python tools/plot_moves.py c.txt      # table of moves + plot; several files overlay

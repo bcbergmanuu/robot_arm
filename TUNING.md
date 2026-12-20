@@ -40,7 +40,8 @@ Boot messages and other log lines in the file don't matter: the scripts only rea
 - **The default mode, `JOINT_MODE_IDLE`, never moves the motor.** It prints the encoder count whenever
   it changes: turn the joint by hand to check that the encoder works.
 - **The other modes wait to be armed after every reset** (flashing, the monitor connecting, a brownout, a
-  crash): type **g** in the monitor or hold the BOOT button for 1 second (`JOINT_ARM_GPIO`). Then they
+  crash): type **g** in the monitor or hold the BOOT button for 1 second (`JOINT_ARM_GPIO`). Press the
+  button after the prompt appears: a button that reads pressed since reset is ignored. Then they
   count down for 5 seconds (`JOINT_START_DELAY_S`). If the last reset was a brownout, a crash or a
   watchdog, the log says so in red: find the cause before arming again.
 - **To stop the motor at any time, switch the motor supply off.** The ESP32 can stay powered.

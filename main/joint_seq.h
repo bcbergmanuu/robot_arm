@@ -52,11 +52,12 @@ const char   *joint_fault_text(joint_fault_t f);   /* a sentence with the likely
 /* ---- Arming --------------------------------------------------------------------------------------- */
 /* After every reset (flashing, the monitor connecting, a brownout, a crash) the motor stays off until
  * someone arms it: 'g' typed on the console, or the arm button held for JOINT_ARM_HOLD_MS. A stray
- * byte or a short or bouncing contact does nothing. */
+ * byte or a short or bouncing contact does nothing, and neither does a button that reads pressed from
+ * the start (stuck, shorted or floating): a press counts only after the button was seen released. */
 #define JOINT_ARM_KEY     'g'
 #define JOINT_ARM_HOLD_MS 1000u
 
-typedef struct { uint32_t held_ms; } joint_arm_t;
+typedef struct { uint32_t held_ms; bool seen_released; } joint_arm_t;
 
 /* ch: a byte read from the console, or -1 for none; button_down: the arm button's state now;
  * dt_ms: time since the previous call. Returns true once armed. */
