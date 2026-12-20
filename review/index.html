@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot arm controller review</title>
+<meta name="claude:search" content="An engineering review of a robot arm joint controller on an ESP32: why the cascaded position and velocity PID tuning never worked on the motor, with simulated step responses, a critique of the README figures and notebook, and a corrected controller in C. Reads like a technical report with line charts, code listings and a ranked list of faults on a pale map-like page.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--land:light-dark(#fbfbf2,#0d1c24);--sea:light-dark(#bfe3ee,#123542);
+--ink:light-dark(#13242e,#e8efed);--ink2:light-dark(#475961,#a5b6bb);
+--brown:light-dark(#a8551b,#cf8146);--mag:light-dark(#d6127e,#f0559f);--ref:light-dark(#66767d,#8da0a7);
+--grid:light-dark(#e5e6da,#1b3240);--base:light-dark(#b4b6a8,#3e5966);
+--code:light-dark(#eef0e2,#081419);--rule:light-dark(#d5d8c8,#26485a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--land);color:var(--ink);font:17px/1.55 Overpass,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.sea{background:var(--sea)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-weight:800;line-height:1.05;margin:0 0 .45em}
+h1{font-size:clamp(32px,5.2vw,52px);max-width:21ch}
+h2{font-size:clamp(26px,3.6vw,38px);max-width:28ch}
+h3{font-size:21px;line-height:1.2;margin:1.7em 0 .4em}
+p,li{max-width:70ch}
+p{margin:0 0 .8em}
+a{color:inherit;text-decoration-color:var(--mag);text-decoration-thickness:2px;text-underline-offset:3px}
+code{font-family:"Overpass Mono",ui-monospace,Menlo,Consolas,monospace;font-size:.86em;overflow-wrap:anywhere}
+pre{background:var(--code);margin:0;padding:14px 16px;border-radius:4px;overflow-x:auto;font:13.5px/1.5 "Overpass Mono",ui-monospace,Menlo,Consolas,monospace}
+pre code{font-size:inherit;overflow-wrap:normal}
+pre,code{font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0,"dlig" 0}
+.kick{color:var(--ink2);font-size:15px;margin-bottom:14px}
+.lede{font-size:clamp(17px,1.7vw,19px);max-width:68ch}
+.hero{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:clamp(16px,2.6vw,32px);margin-top:22px}
+.todo{background:var(--sea);padding:clamp(18px,2.4vw,28px);border-radius:4px}
+.todo h2{font-size:24px}
+.todo ol{margin:0;padding-left:1.3em}
+.todo li{margin-bottom:.7em}
+.todo li::marker{font-weight:800}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.fig{background:var(--land);margin:0;padding:clamp(12px,2vw,20px) clamp(12px,2vw,20px) 12px;border-radius:4px}
+.sea .fig{margin-top:22px}
+.figt{font-weight:800;font-size:19px;line-height:1.25;margin:0 0 6px;max-width:60ch}
+.cap{color:var(--ink2);font-size:15px;line-height:1.5;margin:10px 0 6px}
+.kf{display:flex;flex-wrap:wrap;gap:6px 30px;margin:6px 0 12px}
+.kf div{display:flex;flex-direction:column;max-width:13em}
+.kf strong{font-size:clamp(20px,2.8vw,30px);font-weight:800;line-height:1.15}
+.kf span{font-size:14px;color:var(--ink2)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin:4px 0 2px}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.sw{display:inline-block;width:14px;height:3px;border-radius:2px;background:var(--ref);flex:none}
+.sw.fw{background:var(--brown)}.sw.pr{background:var(--mag)}
+.sw.rf{background:repeating-linear-gradient(90deg,var(--ref) 0 5px,transparent 5px 8px)}
+.sw.pt{width:10px;height:10px;border-radius:50%;background:var(--brown)}
+.sw.none{visibility:hidden}
+.chart{position:relative;margin-top:6px}
+svg{display:block;touch-action:pan-y;font-family:Overpass,system-ui,sans-serif}
+.grid{stroke:var(--grid);stroke-width:1}.base{stroke:var(--base);stroke-width:1}
+.tk{fill:var(--ink2);font-size:13px;font-variant-numeric:tabular-nums}
+.pt{fill:var(--ink);font-size:14px;font-weight:600}
+.an{fill:var(--ink2);font-size:13px;paint-order:stroke;stroke:var(--land);stroke-width:4px;stroke-linejoin:round}
+.lb{fill:var(--ink);font-size:14px;font-weight:600;paint-order:stroke;stroke:var(--land);stroke-width:5px;stroke-linejoin:round}
+.ln{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.ln.fw{stroke:var(--brown)}.ln.pr{stroke:var(--mag)}.ln.rf{stroke:var(--ref)}
+.ln.dash,.ref{stroke-dasharray:6 5}
+.ref{stroke:var(--ref);stroke-width:1.5;fill:none}
+.vl{stroke:var(--ink2);stroke-width:1;stroke-dasharray:2 4}
+.cross{stroke:var(--ink2);stroke-width:1}
+.hit{fill:transparent;cursor:crosshair}
+.dot{stroke:var(--land);stroke-width:2}.dot.fw{fill:var(--brown)}.dot.pr{fill:var(--mag)}.dot.rf{fill:var(--ref)}
+.ring{fill:none;stroke:var(--ink);stroke-width:2}
+.tip{position:absolute;top:30px;z-index:2;background:var(--land);color:var(--ink);border:1px solid var(--rule);border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.45;pointer-events:none;box-shadow:0 3px 12px rgb(0 0 0 / .14);min-width:170px}
+.tip b{display:block;margin-bottom:2px}
+.tip div{display:flex;gap:7px;align-items:center;white-space:nowrap}
+.tip span{margin-left:auto;padding-left:12px;font-weight:600;font-variant-numeric:tabular-nums}
+details{margin-top:6px;font-size:15px}
+summary{cursor:pointer;color:var(--ink2);min-height:44px;display:flex;align-items:center;width:max-content}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:4px 24px;white-space:nowrap;font-weight:600;font-size:15px;padding:12px max(5vw,16px);border-block:1px solid var(--rule)}
+nav.scroll a{flex:none;text-decoration:none;padding:10px 0}
+nav.scroll a:hover{text-decoration:underline;text-decoration-color:var(--mag)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:700}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.cmp{margin:14px 0 6px}
+.cmp td:first-child{font-weight:600}
+.lead{color:var(--ink2);margin-top:-4px}
+.list{padding-left:1.2em}
+.list li{margin-bottom:.55em}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+.shot{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(16px,3vw,36px);align-items:start;margin-top:30px}
+.shot img{width:100%;height:auto;border-radius:4px;background:#fff;display:block}
+.shot img.tall{max-width:460px}
+.shot h3{margin-top:0}
+.shot ul{margin:0;padding-left:1.2em}.shot li{margin-bottom:.5em}
+@media(max-width:760px){.shot{grid-template-columns:minmax(0,1fr)}}
+.flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;margin:18px 0 8px;padding:0;list-style:none}
+.flow li{background:var(--land);border-radius:4px;padding:10px 12px;flex:1 1 150px;max-width:none}
+.flow b{display:block;font-size:15px}
+.flow span{display:block;font-size:14px;color:var(--ink2);line-height:1.4}
+.flow .ar{flex:0 0 auto;background:none;padding:0;align-self:center;color:var(--mag);font-weight:800;font-size:20px}
+.gains{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px 28px;margin:16px 0}
+.gains div{display:flex;flex-direction:column}
+.gains strong{font-size:clamp(22px,2.6vw,28px);font-weight:800;line-height:1.15}
+.gains span{font-size:14px;color:var(--ink2)}
+.bars{margin:10px 0 4px;display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:minmax(0,16em) minmax(0,1fr) 4.5em;gap:10px;align-items:center;font-size:14px}
+.bar .bt{height:14px;display:block}
+.bar .bt i{display:block;height:100%;min-width:2px;background:var(--mag);border-radius:0 4px 4px 0}
+.bar .bv{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+@media(max-width:560px){.bar{grid-template-columns:minmax(0,1fr) 4em}.bar .bn{grid-column:1/-1}}
+.codehead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:20px 0 6px;flex-wrap:wrap}
+.codehead p{margin:0;font-weight:700}
+button{font:600 15px/1 Overpass,system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:4px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button:hover{background:var(--land)}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+footer{font-size:15px;color:var(--ink2)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:400;color:var(--ink2)}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="wrap">
+<p class="kick">Code and figure review of the robot_arm repository at commit b876479 (6 October 2026)</p>
+<h1>The controller on the arm is not the one that was tuned</h1>
+<p class="lede">The MATLAB and Simulink work assumes two PI loops, velocity every 1&nbsp;ms and position every 5&nbsp;ms. The firmware runs something else: no loop has a working integral term, so all of them act as proportional-only controllers, and the position loop runs on every velocity tick. Units, PWM scale and the motor itself changed after the gains were computed, and the current loop added since then can't be stable with this sensor. Fix the structure first, measure the motor again, then tune. The gains below are a simulation-checked starting point.</p>
+
+<div class="hero">
+<figure class="fig">
+<p class="figt">Simulated on today's motor: a 10,000-count move, then a load</p>
+<div class="kf">
+<div><strong>3.8&nbsp;s → 1.35&nbsp;s</strong><span>to get within 10 counts</span></div>
+<div><strong>69 → 0.2 counts</strong><span>off target while holding the load</span></div>
+<div><strong>34% → 100%</strong><span>of the commanded cruise speed</span></div>
+</div>
+<div class="legend"><span><i class="sw fw"></i>Firmware as written</span><span><i class="sw pr"></i>Fixed and retuned (below)</span><span><i class="sw rf"></i>Target</span></div>
+<div class="chart" id="c-hero"></div>
+<p class="cap">Move commanded at 0.1&nbsp;s with an 8,000&nbsp;counts/s speed limit. From 4.5&nbsp;s a constant load of 60 PWM ticks (about 10% duty) pushes back. “Firmware as written” is the README's structure (the velocity PI drives the PWM) with the gains in the repo, the integral clamped and the position loop on every tick. That is the best case for this code. Enabled as committed, master's current loop pins the PWM at full scale (see <a href="#current">current loop</a>). The motor model is fitted to output.txt and rescaled to the 625-tick PWM.</p>
+<details><summary>Show the numbers</summary><div class="scroll"><table id="t-hero"></table></div></details>
+</figure>
+<aside class="todo">
+<h2>What to do, in order</h2>
+<ol>
+<li><b>Give every PI an integral limit.</b> With <code>max_integral</code> left at 0, pid_ctrl clamps the integral to zero. Set it to ±(output limit ÷ ki).</li>
+<li><b>Take the current loop out of the cascade.</b> Let the velocity PI drive the PWM, and use the current reading only as an over-current trip.</li>
+<li><b>Run position and velocity together on one 1&nbsp;kHz timer</b>, with velocity in counts/s.</li>
+<li><b>Measure each motor again while it turns freely</b>, using PWM steps, real timestamps and cumulative counts. No log in the repo can do this yet.</li>
+<li><b>Start from the gains below</b>, with feed-forward, and cruise at no more than 60% of top speed.</li>
+<li><b>Log every closed-loop run</b> and compare it with the simulation before you change a gain.</li>
+</ol>
+</aside>
+</div>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections"><a href="#causes">Four faults</a><a href="#current">Current loop</a><a href="#logs">Logs and notebook</a><a href="#figures">Figures</a><a href="#controller">New controller</a><a href="#method">Method</a></nav>
+
+<section class="band sea" id="causes">
+<div class="wrap">
+<h2>Four faults keep the tuned design off the motor</h2>
+<p class="lead">Any one of these would spoil the tuning. They are ranked by how much each one changes the response.</p>
+
+<div class="cols">
+<div>
+<h3>1. No loop has a working integral term</h3>
+<p>The velocity loop's parameters set no integral limits (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L85-L91"><code>motor_pid.c:85–91</code></a>), so <code>max_integral</code> and <code>min_integral</code> are 0. On every call, pid_ctrl 0.1.1 adds the error to its sum and then clamps the sum to those limits (<a href="https://github.com/espressif/idf-extra-components/blob/2019d71fd4d56b5a82781be2056b7bf74d53f5a1/pid_ctrl/src/pid_ctrl.c#L37-L40"><code>pid_ctrl.c:37–40</code></a>). The integral therefore stays at 0 and the PI acts as a P controller. The position loop does have limits of ±1,000, but with ki&nbsp;=&nbsp;0.00615&nbsp;×&nbsp;0.005 its integral can add at most 0.03&nbsp;counts/s. The torque loop has ki&nbsp;=&nbsp;0.</p>
+<p>I checked this by compiling pid_ctrl 0.1.1 on a PC. With the firmware's velocity gains and a constant error of 1,000, the output is 25.2 on every one of 1,000 calls. With limits set, it climbs to the output limit.</p>
+<p>Without integral action, nothing removes a steady error. Gravity, gear friction or a payload leaves the arm short of its target: 69&nbsp;counts for the load in the chart above.</p>
+
+<h3>2. The position loop runs on every velocity tick</h3>
+<p><code>#define innerouter_ratio ((int) (ts_outer)/(ts_inner))</code> (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L28"><code>motor_pid.c:28</code></a>) casts ts_outer to int before dividing. (int)0.005 is 0, so the ratio is 0 and <code>outer_loop_cnt++ &gt;= innerouter_ratio</code> is true on every pass (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L378"><code>motor_pid.c:378</code></a>). The README version divides ts_outer by itself (<a href="https://github.com/bcbergmanuu/robot_arm/blob/be013e3ec35347ab2d0a32f3840acbcd799a13d1/main/motor_pid.c#L33"><code>motor_pid.c:33</code></a>), which also gives 0. So gains discretised for 5&nbsp;ms run at the velocity rate. If you keep two rates, write <code>((int)((ts_outer) / (ts_inner) + 0.5f))</code>. The structure proposed below runs both loops at 1&nbsp;kHz and doesn't need the ratio.</p>
+</div>
+<div>
+<h3>3. Units, rates and the motor changed under fixed gains</h3>
+<p>The gains in <code>update_pid_params()</code> (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L120-L137"><code>motor_pid.c:120–137</code></a>) are still the ones computed for the March design. Most of what they multiply has changed since:</p>
+<div class="scroll"><table class="cmp stack">
+<thead><tr><th></th><th>README design (March)</th><th>Firmware now</th></tr></thead>
+<tbody>
+<tr><td>Loop timing</td><td>Velocity 1&nbsp;ms, position 5&nbsp;ms</td><td>ADC-ready interrupt every 0.303&nbsp;ms; encoder, velocity and position every 6th call, so 1.82&nbsp;ms (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L366"><code>motor_pid.c:366</code></a>)</td></tr>
+<tr><td>Velocity unit</td><td>counts/s</td><td>counts per µs, a million times smaller (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L371"><code>motor_pid.c:371</code></a>). It also prints as 0.0 in the log</td></tr>
+<tr><td>PWM full scale</td><td>400 ticks (25&nbsp;kHz)</td><td>625 ticks (16&nbsp;kHz, <a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L17"><code>motor_pid.c:17</code></a>)</td></tr>
+<tr><td>Velocity loop drives</td><td>PWM</td><td>a “torque request” of up to ±3,000 (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L90"><code>motor_pid.c:90</code></a>), for a sensor that reads at most 2,047</td></tr>
+<tr><td>Motor gain</td><td>68 counts/s per tick (README fit)</td><td>32 per tick in the September log, which is 20.7 per tick at the 625-tick scale</td></tr>
+</tbody></table></div>
+<p>The README model has twice the gain of the September log. The two may come from different axes or encoders; 64 and 128 CPR differ by exactly 2.</p>
+
+<h3>4. The documented closed loop could not run, and no closed-loop data exists</h3>
+<p>In be013e3, the version the README describes, <code>MEASURE_STATE</code> is defined (<a href="https://github.com/bcbergmanuu/robot_arm/blob/be013e3ec35347ab2d0a32f3840acbcd799a13d1/main/motor_pid.c#L34"><code>motor_pid.c:34</code></a>). The control callback logs and returns before reaching the PID code (<a href="https://github.com/bcbergmanuu/robot_arm/blob/be013e3ec35347ab2d0a32f3840acbcd799a13d1/main/motor_pid.c#L117-L119"><code>motor_pid.c:117–119</code></a>), and the timer that drives it is only started inside <code>#ifdef MEASURE_STATE</code> (<a href="https://github.com/bcbergmanuu/robot_arm/blob/be013e3ec35347ab2d0a32f3840acbcd799a13d1/main/motor_pid.c#L302-L306"><code>motor_pid.c:302–306</code></a>). Removing the define stops the loop from running at all. No commit in the history contains a closed-loop log, so every gain so far went from open-loop data to a model to a simulation without being checked on the arm.</p>
+</div>
+</div>
+
+<figure class="fig">
+<p class="figt">Simulated on the README's own motor model, the firmware's control law cruises at 63% of the Simulink speed</p>
+<div class="legend"><span><i class="sw rf"></i>README design, as drawn in Simulink</span><span><i class="sw fw"></i>Firmware as written</span></div>
+<div class="chart" id="c-readme"></div>
+<p class="cap">Same motor model and gains as the README figures. Only one thing differs: the firmware version runs the control law the code actually executes (integral clamped, position loop every 1&nbsp;ms, speed measured as Δcount × 1,000). The README design reaches the target at 0.59&nbsp;s, overshoots by 32 counts and is within 10 counts from 0.67&nbsp;s. The firmware version reaches it at 0.95&nbsp;s. At 0.55&nbsp;s, it is at 6,184 counts against 9,653.</p>
+<details><summary>Show the numbers</summary><div class="scroll"><table id="t-readme"></table></div></details>
+</figure>
+
+<h3>Smaller faults that will matter once the loops run</h3>
+<ul class="list">
+<li><code>set_controls()</code> copies position and current but not velocity (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L159-L162"><code>motor_pid.c:159–162</code></a>), and <code>setMotorVelocity()</code> edits <code>pid_params</code> without calling <code>pid_update_parameters()</code> (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L152-L155"><code>motor_pid.c:152–155</code></a>). As a result, the speed limits that motion_control.c asks for (5,000 to 20,000) never take effect. If <code>update_pid_params()</code> runs again after start-up, as the commented-out line 339 would make it, the position loop's output limit becomes 0 and the arm stops moving.</li>
+<li>When the log buffer fills, <code>executePid()</code> prints and then blocks forever, and whatever PWM was last set stays on (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L354-L357"><code>motor_pid.c:354–357</code></a>). The open-loop test happens to end at 0; with the loops running it won't. Set the speed to 0 before printing.</li>
+<li>The encoder is read and then cleared (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L368-L369"><code>motor_pid.c:368–369</code></a>). Any edge that arrives between those two calls is lost, so the position drifts over many moves. Read the counter without clearing it and take differences, with <code>accum_count</code> turned on (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L251"><code>motor_pid.c:251</code></a>).</li>
+<li>The PCNT glitch filter is commented out (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L255-L258"><code>motor_pid.c:255–258</code></a>). With 16&nbsp;kHz PWM switching near the encoder lines, a 1&nbsp;µs filter costs nothing.</li>
+<li>The motor direction comes from <code>target_torque</code>, which only the commented-out velocity PID writes (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/motor_pid.c#L384-L390"><code>motor_pid.c:384–390</code></a>). As flashed, the motor always turns in reverse.</li>
+</ul>
+</div>
+</section>
+
+<section class="band" id="current">
+<div class="wrap">
+<h2>The current loop can't be stable with this sensor</h2>
+<p class="lead">The inner loop in master is commented out now; it was enabled in cd94b04. It closes on the TB9051FTG current output as read by the ADS1015. Four separate problems make it unusable, and fixing any one of them doesn't save it.</p>
+<div class="cols">
+<div>
+<h3>The reading is duty × current, not current</h3>
+<p>The driver's OCM output carries no sign and is only valid while the PWM is on. The ADS1015 averages over many PWM periods, so in the repo's locked-rotor logs the reading follows 2.24&nbsp;V&nbsp;×&nbsp;duty² (rms error 25&nbsp;mV), not a straight line (rms error 177&nbsp;mV).</p>
+<h3>It runs out of range early</h3>
+<p>At the current PGA setting of ±0.256&nbsp;V, full scale is 2,047 codes. current5.csv already reads 1,490 at 35% duty with the motor stalled, and by the duty² law a stall clips somewhere between 34% and 41% duty. The velocity loop asks for up to ±3,000.</p>
+<h3>Reversing only makes it worse</h3>
+<p>The firmware takes the direction from the torque target and the PWM from the size of the PI output. When the loop wants less current, it gets a larger magnitude in reverse, and since the sensor has no sign the reading goes up. The feedback is positive. Taking the direction from the PI output instead changes nothing, because reversing still raises the reading.</p>
+<h3>kp = 100 is about 1,500 times too high</h3>
+<p>The reading lags the PWM by about 0.85&nbsp;ms, about 3 samples at 3.3&nbsp;kSPS. With that lag and this sensor gain, a P loop is only stable below kp&nbsp;≈&nbsp;0.066.</p>
+<p>Separately, <code>read_adc()</code> returns about 4,095 for small negative readings: the error branch sets <code>*result = 1</code> and the next line overwrites it (<a href="https://github.com/bcbergmanuu/robot_arm/blob/b876479461681a89d26bbc88324e2a3c2d4d8e36/main/ads1015.c#L62-L66"><code>ads1015.c:62–66</code></a>). Sign-extend the 12-bit value and clamp it at 0.</p>
+<p><b>Recommendation:</b> take the current loop out of the cascade and let the velocity PI drive the PWM. Keep the reading as an over-current trip. Divided by duty, it gives a usable estimate of |I| above about 20% duty. A real torque loop would need a signed current measurement taken in step with the PWM on-phase, which the ADS1015 over I²C can't provide.</p>
+</div>
+<div>
+<figure class="fig" style="padding-top:0">
+<p class="figt">Sensor reading against duty, rotor locked</p>
+<div class="legend"><span><i class="sw pt"></i>Plateau medians from pid-current1.txt and pid-current2.txt</span><span><i class="sw rf"></i>Fit: 2.24&nbsp;V × duty²</span></div>
+<div class="chart" id="c-sensor"></div>
+<p class="cap">Logged at PGA ±4.096&nbsp;V as raw 16-bit values of 0.125&nbsp;mV each, the same step as one code at today's ±0.256&nbsp;V. The dashed line at 256&nbsp;mV is today's full scale.</p>
+<details><summary>Show the numbers</summary><div class="scroll"><table id="t-sensor"></table></div></details>
+</figure>
+<figure class="fig">
+<p class="figt">Simulated current loop with a 500-code target: as written it pins at full scale; only an integral-only, one-direction loop settles</p>
+<div class="legend"><span><i class="sw fw"></i>Firmware gain (kp 100)</span><span><i class="sw pr"></i>Integral only (ki 0.012)</span><span><i class="sw rf"></i>Target 500</span></div>
+<div class="chart" id="c-cur"></div>
+<p class="cap">Target steps to 500 at 3&nbsp;ms. Sensor model fitted to the locked-rotor logs: 17,590 × duty² codes, clipped at 2,047, spread over 2 to 4 samples. “As written” takes the direction from the torque target; taking it from the PI output gives the same trace. “One direction” drives only forward, from 0 to full scale.</p>
+<details><summary>Show the numbers</summary><div class="scroll"><table id="t-cur"></table></div></details>
+</figure>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band sea" id="logs">
+<div class="wrap">
+<h2>No log in the repo can identify the free-running motor</h2>
+<div class="cols">
+<div>
+<ul class="list">
+<li><b>current5.csv is a stalled rotor.</b> The position stops at 56 to 59 counts and springs back 14 counts when the power goes off. A stalled motor tells you about current, not about the speed response the loops act on. Its velocity column is all zeros, because counts per µs printed with <code>%-4.1f</code> rounds to 0.0.</li>
+<li><b>output.txt</b> (and output2.txt from PR #1, which is identical) has a synthetic time column: 200&nbsp;µs × row number. Its velocity is the count difference over 6 samples × 1,000, about 1.2 × counts/s. Its PWM of 400 is full scale at 25&nbsp;kHz.</li>
+<li><b>PythonTfest.ipynb</b> describes output.txt in its text, but the code reads current5.csv. The text quotes H&nbsp;=&nbsp;413/(s+12) and 3236/(s+80.8), while the cell outputs show −4.2/(s−0.65) and 6/(s−2.35), both unstable. Cell 4 converts µs with × 0.000625 instead of × 1e-6. Cells 6, 10 and 15 plot current under the label “speed”. Cell 14's <code>simulate()</code> takes <code>num = p[:n_zeros + 2]</code>, one coefficient too many. Cells 18, 19 and 25 stop with errors, cell 21 fits a pole at 372,115&nbsp;rad/s, and cell 28 swaps the columns.</li>
+<li><b>tfest_fit.py</b> fits PWM to current and labels the result speed. Its docstring describes columns the file doesn't have.</li>
+</ul>
+</div>
+<div>
+<h3 style="margin-top:0">One clean identification run per axis</h3>
+<ol class="list">
+<li>Free the joint, or park it where gravity torque is small. Run a 1&nbsp;kHz esp_timer with no feedback.</li>
+<li>Apply PWM steps of 20%, 40% and 60% of 624 ticks in both directions, 0.5&nbsp;s each with 0.5&nbsp;s at zero in between.</li>
+<li>On every tick, log <code>esp_timer_get_time()</code> in µs, the signed PWM and the cumulative encoder count (never cleared) to RAM. Set the PWM to 0 before you print.</li>
+<li>Offline, compute speed = Δcount ÷ Δt. For each step, K is the plateau speed ÷ PWM, and dead time plus τ is the time to 63% of the plateau. If K changes with step size, or the motor doesn't move below some PWM, write down that friction offset; the feed-forward can use it.</li>
+<li>Repeat for every axis. The README model and the September log differ by a factor of two.</li>
+</ol>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="figures">
+<div class="wrap">
+<h2>The README figures show the model, not whether the tuning works</h2>
+<p class="lead">For each figure: what it shows today, and what it needs before a reader can judge the controller from it.</p>
+
+<div class="shot">
+<img src="fig/tf-estimation.png" width="1392" height="919" alt="README figure: MATLAB simulated response comparison of measured and modelled motor speed, labelled Amplitude y1, with a 91.9% fit">
+<div>
+<h3>Transfer-function estimate</h3>
+<ul>
+<li>“Amplitude y1” names neither the quantity nor the unit. This is motor speed in counts/s.</li>
+<li>The input isn't shown. Plot the PWM in a panel underneath, so the reader can see the step size and what happens at 0.5&nbsp;s, where the measured speed falls faster than the model.</li>
+<li>“Validation data” is the same data the model was estimated from (<code>tfest</code> and <code>compare</code> both use <code>data_obj</code>), so the 91.9% is a fit to the training data. Validate on a second run.</li>
+<li>Speed comes in steps of 1,000&nbsp;counts/s, one count per 1&nbsp;ms sample. That is 3.7% of top speed, and it is the noise the velocity loop sees.</li>
+<li>Say which axis, supply and encoder this is. Its gain is twice the gain in the September log.</li>
+</ul>
+</div>
+</div>
+
+<div class="shot">
+<img src="fig/simulink.png" width="1360" height="298" alt="README figure: Simulink schematic with a step, a position PI, a velocity PI, the motor model hd and a discrete integrator feeding a scope">
+<div>
+<h3>Simulink schematic</h3>
+<ul>
+<li>The feedback is ideal: exact speed from hd and continuous position. Add what the firmware has: whole-count encoder steps, speed from Δcount per period, integer PWM and one sample of delay.</li>
+<li>There is no load input, so the model can't show the steady error that the integral exists to remove. Add a disturbance step at the plant input.</li>
+<li>The integrators run without limits, while in the firmware they are clamped to zero or close to it. Model the limits the code uses, with anti-windup.</li>
+<li>Master now has a current loop between the velocity PI and the PWM. The model doesn't include it.</li>
+</ul>
+</div>
+</div>
+
+<div class="shot">
+<img class="tall" src="fig/scope.png" width="676" height="634" alt="README figure: dark Simulink scope with position, reference and velocity target on one axis; the velocity target is flat at 22,000">
+<div>
+<h3>Scope plot</h3>
+<ul>
+<li>Position (counts) and velocity (counts/s) share one axis with no units. Use separate panels with labelled axes.</li>
+<li>The velocity target sits at its 22,000 limit from 0.10 to 0.54&nbsp;s, almost the whole move, and 22,000 is 81% of the 27,300&nbsp;counts/s top speed in the first figure. The plot mostly shows the speed limit; almost any stable gains would draw this ramp.</li>
+<li>Add the measured speed, the PWM with its limits, and a zoomed position-error panel. The overshoot of about 30 counts is invisible at this scale.</li>
+<li>Export a white plot with a legend instead of a screenshot of the dark Scope window. The chart at the top of this page uses that layout.</li>
+</ul>
+</div>
+</div>
+
+<div class="cols" style="margin-top:34px">
+<div>
+<h3 style="margin-top:0">Elsewhere in the README</h3>
+<p>“64 step/revolution encoder on each motor” contradicts the table, which lists IE2-128, IE2-64, 360 and 128&nbsp;CPR. In the table, the wrist bend row has five cells, wrist rotate is shifted by one column, and the fingers row shows wrist-rotate.jpg. The MATLAB script loads motor_data_c.mat, which isn't in the repo. Typos: “Ellbow”, “Intereseting”.</p>
+</div>
+<div>
+<h3 style="margin-top:0">In the notebook</h3>
+<p>Cell 6 is titled output.txt but plots current from current5.csv as “speed”, and its time axis runs from 35 to 117 “seconds” for a 0.13&nbsp;s log. Cells 10 and 15 show both fits drifting away from the data because their poles are unstable. Cell 28 plots the PWM column as “measured speed” against a model driven by the current column, which gives an rmse of 16,503.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band sea" id="controller">
+<div class="wrap">
+<h2>A fixed structure holds within one count in simulation</h2>
+<p class="lead">A single 1&nbsp;kHz loop handles position and velocity together. A trapezoidal trajectory supplies the reference, and feed-forward supplies most of the PWM, so the PI only corrects what is left. All the gains follow from two measured numbers, K and τ.</p>
+<ol class="flow" aria-label="Signal path">
+<li><b>Trajectory</b><span>p_ref, v_ref, a_ref; cruise ≤ 60% of top speed</span></li><li class="ar" aria-hidden="true">→</li>
+<li><b>Position P</b><span>v_cmd = v_ref + 20 × (p_ref − p)</span></li><li class="ar" aria-hidden="true">→</li>
+<li><b>Velocity PI</b><span>kp 0.040, ki 3.86/s, integral limited</span></li><li class="ar" aria-hidden="true">→</li>
+<li><b>Feed-forward</b><span>+ v_ref/K + a_ref × τ/K</span></li><li class="ar" aria-hidden="true">→</li>
+<li><b>PWM</b><span>clamp ±624; the sign sets the direction</span></li><li class="ar" aria-hidden="true">→</li>
+<li><b>Encoder</b><span>Δcount every 1&nbsp;ms → counts/s, 2&nbsp;ms low-pass</span></li>
+</ol>
+
+<div class="gains">
+<div><strong>kp 0.0397</strong><span>velocity: wc·τ/K</span></div>
+<div><strong>ki 3.86&nbsp;/s</strong><span>velocity: wc/K, so 0.00386 per 1&nbsp;ms call, limited to ±162,000</span></div>
+<div><strong>kp 20&nbsp;/s</strong><span>position: wc/4</span></div>
+<div><strong>0.048 and 0.00050</strong><span>feed-forward 1/K (ticks per count/s) and τ/K (ticks per count/s²)</span></div>
+</div>
+<p>Inputs: K&nbsp;=&nbsp;20.7&nbsp;counts/s per tick, τ&nbsp;=&nbsp;10.3&nbsp;ms and wc&nbsp;=&nbsp;80&nbsp;rad/s. The PI zero cancels the motor pole, so the velocity loop behaves like a first-order lag with bandwidth wc. Recompute every gain from your own K and τ after the identification run.</p>
+
+<div class="cols">
+<figure class="fig">
+<p class="figt">Overshoot when the real motor differs from the model (simulated, counts)</p>
+<div class="bars" id="rob"></div>
+<p class="cap">The controller keeps K&nbsp;=&nbsp;20.7 and τ&nbsp;=&nbsp;10.3&nbsp;ms while the simulated motor's gain changes by ±30% and its 12–13&nbsp;ms of lag is split three ways between dead time and τ. All nine cases settle within 10 counts 1.34 to 1.38&nbsp;s after the start of a 1.33&nbsp;s move. They hold within 1 count under the load and dip 10 to 12.5 counts when it arrives. With 30% less gain the PWM saturates while accelerating, which is where that overshoot comes from. At a 10,000&nbsp;counts/s cruise, that motor can't keep up and falls 857 counts behind.</p>
+</figure>
+<div>
+<h3 style="margin-top:0">Bringing it up on the arm</h3>
+<ol class="list">
+<li>Start with wc&nbsp;=&nbsp;40 and kp_pos&nbsp;=&nbsp;10, short moves and a speed limit of 30% of top speed. On every tick, log t, p_ref, p, v_cmd, velocity and PWM.</li>
+<li>Speed should follow v_cmd like a first-order lag of about 1/wc. If it rings, lower wc. If it is loose, raise wc in steps of 20, up to about 120.</li>
+<li>Raise kp_pos toward wc/4. If the arm overshoots on arrival, lower kp_pos before you touch the velocity loop.</li>
+<li>If the motor needs a minimum PWM before it moves, add sign(v_ref) × that offset to the feed-forward. That saves the integral from winding through it on every reversal.</li>
+<li>Gravity changes with the arm's pose. At these speeds the integral handles it; for faster moves, add a gravity term to the feed-forward.</li>
+</ol>
+</div>
+</div>
+
+<div class="codehead"><p>joint_ctrl.h</p><button type="button" data-copy="code-h">Copy</button></div>
+<pre><code id="code-h">/* joint_ctrl.h - position -&gt; velocity -&gt; PWM controller for one axis.
+ * Call joint_ctrl_tick() every JOINT_TS seconds from ONE periodic context (esp_timer, 1 kHz),
+ * with the encoder counts read since the previous call. Units: counts, counts/s, PWM ticks. */
+#pragma once
+#include &lt;stdint.h&gt;
+#include "pid_ctrl.h"
+
+#define JOINT_TS 0.001f                     /* control period [s], must match the timer      */
+
+typedef struct {
+    float K;          /* plant gain  [counts/s per PWM tick], from a step test               */
+    float tau;        /* plant time constant [s], from the same step test                    */
+    float wc;         /* velocity-loop bandwidth [rad/s]; start at 80. Phase margin is about  */
+                      /* 90 - 57*wc*(dead time + 0.003 s) degrees: keep it above 50 degrees  */
+    float kp_pos;     /* position gain [1/s]; start at wc/4                                  */
+    float duty_max;   /* PWM limit [ticks]: BDC_MCPWM_DUTY_TICK_MAX - 1 (624 at 16 kHz)      */
+    float vel_tf;     /* velocity low-pass time constant [s]; 0.002                          */
+} joint_ctrl_cfg_t;
+
+typedef struct {
+    pid_ctrl_block_handle_t vel_pi;
+    float kp_pos, kv_ff, ka_ff, duty_max, lpf_a;
+    float vel;        /* filtered measured velocity [counts/s]                               */
+    int32_t pos;      /* measured position [counts]                                          */
+} joint_ctrl_t;
+
+typedef struct {      /* trapezoidal move from p0 to p1                                      */
+    float p0, dir, vmax, amax, ta, tc, T, dist;
+} joint_traj_t;
+
+esp_err_t joint_ctrl_init(joint_ctrl_t *c, const joint_ctrl_cfg_t *cfg);
+float     joint_ctrl_tick(joint_ctrl_t *c, int32_t delta_counts, float p_ref, float v_ref, float a_ref);
+void      joint_traj_plan(joint_traj_t *t, float p0, float p1, float vmax, float amax);
+void      joint_traj_sample(const joint_traj_t *t, float time, float *p, float *v, float *a);</code></pre>
+<div class="codehead"><p>joint_ctrl.c</p><button type="button" data-copy="code-c">Copy</button></div>
+<pre><code id="code-c">#include &lt;math.h&gt;
+#include "joint_ctrl.h"
+
+esp_err_t joint_ctrl_init(joint_ctrl_t *c, const joint_ctrl_cfg_t *cfg)
+{
+    /* PI zero on the plant pole (IMC): kp = wc*tau/K, ki = wc/K.  pid_ctrl sums raw errors, so
+     * ki is scaled by the period, and the error sum MUST get limits: left at 0 they clamp the
+     * integral to zero and the PI silently becomes a P controller. */
+    const float ki = cfg-&gt;wc / cfg-&gt;K * JOINT_TS;
+    pid_ctrl_config_t pc = { .init_param = {
+        .kp = cfg-&gt;wc * cfg-&gt;tau / cfg-&gt;K,
+        .ki = ki,
+        .kd = 0,
+        .max_output = cfg-&gt;duty_max,
+        .min_output = -cfg-&gt;duty_max,
+        .max_integral = cfg-&gt;duty_max / ki,     /* windup bounded to one full-scale output */
+        .min_integral = -cfg-&gt;duty_max / ki,
+        .cal_type = PID_CAL_TYPE_POSITIONAL,
+    } };
+    c-&gt;kp_pos = cfg-&gt;kp_pos;
+    c-&gt;kv_ff = 1.0f / cfg-&gt;K;                   /* PWM needed to hold a speed             */
+    c-&gt;ka_ff = cfg-&gt;tau / cfg-&gt;K;               /* extra PWM needed to accelerate          */
+    c-&gt;duty_max = cfg-&gt;duty_max;
+    c-&gt;lpf_a = JOINT_TS / (cfg-&gt;vel_tf + JOINT_TS);
+    c-&gt;vel = 0; c-&gt;pos = 0;
+    return pid_new_control_block(&amp;pc, &amp;c-&gt;vel_pi);
+}
+
+float joint_ctrl_tick(joint_ctrl_t *c, int32_t delta_counts, float p_ref, float v_ref, float a_ref)
+{
+    c-&gt;pos += delta_counts;
+    c-&gt;vel += c-&gt;lpf_a * ((float)delta_counts / JOINT_TS - c-&gt;vel);      /* counts/s */
+    const float v_cmd = v_ref + c-&gt;kp_pos * (p_ref - (float)c-&gt;pos);
+    float u = 0;
+    pid_compute(c-&gt;vel_pi, v_cmd - c-&gt;vel, &amp;u);
+    u += c-&gt;kv_ff * v_ref + c-&gt;ka_ff * a_ref;
+    if (u &gt; c-&gt;duty_max)  u = c-&gt;duty_max;
+    if (u &lt; -c-&gt;duty_max) u = -c-&gt;duty_max;
+    return u;      /* signed: u &gt;= 0 -&gt; bdc_motor_forward(), else reverse(); speed = fabsf(u) */
+}
+
+void joint_traj_plan(joint_traj_t *t, float p0, float p1, float vmax, float amax)
+{
+    t-&gt;p0 = p0; t-&gt;dist = fabsf(p1 - p0); t-&gt;dir = (p1 &gt;= p0) ? 1.0f : -1.0f;
+    t-&gt;amax = amax; t-&gt;ta = vmax / amax;
+    if (amax * t-&gt;ta * t-&gt;ta &gt; t-&gt;dist) {       /* too short to reach vmax: triangle */
+        t-&gt;ta = sqrtf(t-&gt;dist / amax); vmax = amax * t-&gt;ta; t-&gt;tc = 0;
+    } else {
+        t-&gt;tc = (t-&gt;dist - amax * t-&gt;ta * t-&gt;ta) / vmax;
+    }
+    t-&gt;vmax = vmax; t-&gt;T = 2 * t-&gt;ta + t-&gt;tc;
+}
+
+void joint_traj_sample(const joint_traj_t *t, float s, float *p, float *v, float *a)
+{
+    float x, xv, xa;
+    if (s &lt;= 0)                 { x = 0; xv = 0; xa = 0; }
+    else if (s &lt; t-&gt;ta)         { x = 0.5f * t-&gt;amax * s * s; xv = t-&gt;amax * s; xa = t-&gt;amax; }
+    else if (s &lt; t-&gt;ta + t-&gt;tc) { x = 0.5f * t-&gt;amax * t-&gt;ta * t-&gt;ta + t-&gt;vmax * (s - t-&gt;ta); xv = t-&gt;vmax; xa = 0; }
+    else if (s &lt; t-&gt;T)          { float r = t-&gt;T - s; x = t-&gt;dist - 0.5f * t-&gt;amax * r * r; xv = t-&gt;amax * r; xa = -t-&gt;amax; }
+    else                        { x = t-&gt;dist; xv = 0; xa = 0; }
+    *p = t-&gt;p0 + t-&gt;dir * x; *v = t-&gt;dir * xv; *a = t-&gt;dir * xa;
+}</code></pre>
+<p class="cap">Compiled on a PC against pid_ctrl 0.1.1 and run in closed loop against the simulated motor, joint_ctrl.c matches the simulation to within 0.7 counts.</p>
+<div class="codehead"><p>Wiring it into motor_pid.c</p><button type="button" data-copy="code-w">Copy</button></div>
+<pre><code id="code-w">/* In motor_pid.c: one 1 kHz timer replaces executePid() and the ADC-driven loop.
+ * PCNT setup (lines 248-258): set .flags.accum_count = true, add watch points at
+ * high_limit and low_limit, and turn the glitch filter back on (.max_glitch_ns = 1000). */
+#include &lt;math.h&gt;
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "joint_ctrl.h"
+
+static joint_ctrl_t jc;
+static joint_traj_t mv;                  /* current move, planned from rest        */
+static int64_t mv_start_us;              /* when it started                        */
+static portMUX_TYPE mv_lock = portMUX_INITIALIZER_UNLOCKED;
+static int last_count;
+
+static void control_tick(void *arg)      /* esp_timer callback, every 1000 us      */
+{
+    int now = 0;
+    pcnt_unit_get_count(motor_ctrl_ctx.pcnt_encoder, &amp;now);    /* read, never clear */
+    const int delta = now - last_count;
+    last_count = now;
+
+    taskENTER_CRITICAL(&amp;mv_lock);
+    const joint_traj_t m = mv;
+    const int64_t t0 = mv_start_us;
+    taskEXIT_CRITICAL(&amp;mv_lock);
+
+    float p, v, a;
+    joint_traj_sample(&amp;m, (esp_timer_get_time() - t0) * 1e-6f, &amp;p, &amp;v, &amp;a);
+    const float u = joint_ctrl_tick(&amp;jc, delta, p, v, a);
+
+    if (u &gt;= 0) bdc_motor_forward(motor_ctrl_ctx.motor);
+    else        bdc_motor_reverse(motor_ctrl_ctx.motor);
+    bdc_motor_set_speed(motor_ctrl_ctx.motor, (uint32_t)fabsf(u));
+}
+
+void joint_start(void)
+{
+    const joint_ctrl_cfg_t cfg = {
+        .K = 20.7f,                      /* counts/s per PWM tick: measure per axis */
+        .tau = 0.0103f,                  /* s: measure per axis                     */
+        .wc = 80.0f,
+        .kp_pos = 20.0f,
+        .duty_max = BDC_MCPWM_DUTY_TICK_MAX - 1,
+        .vel_tf = 0.002f,
+    };
+    ESP_ERROR_CHECK(joint_ctrl_init(&amp;jc, &amp;cfg));
+    joint_traj_plan(&amp;mv, 0, 0, 1, 1);    /* hold position 0 until the first move   */
+    mv_start_us = esp_timer_get_time();
+
+    const esp_timer_create_args_t args = { .callback = control_tick, .name = "joint" };
+    esp_timer_handle_t timer;
+    ESP_ERROR_CHECK(esp_timer_create(&amp;args, &amp;timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(timer, 1000));
+}
+
+/* Start a move once the previous one has finished: the planner starts from rest.
+ * Example: joint_move(10000, 8000, 100000) -&gt; counts, counts/s, counts/s^2 */
+void joint_move(float to, float vmax, float amax)
+{
+    joint_traj_t next;
+    taskENTER_CRITICAL(&amp;mv_lock);
+    const float from = mv.p0 + mv.dir * mv.dist;           /* end of the last move */
+    taskEXIT_CRITICAL(&amp;mv_lock);
+    joint_traj_plan(&amp;next, from, to, vmax, amax);
+    taskENTER_CRITICAL(&amp;mv_lock);
+    mv = next;
+    mv_start_us = esp_timer_get_time();
+    taskEXIT_CRITICAL(&amp;mv_lock);
+}</code></pre>
+<p class="cap">A sketch, checked for syntax against stand-in headers but not built with ESP-IDF. Plan a new move only after the last one has finished, because the planner starts from rest.</p>
+</div>
+</section>
+
+<section class="band" id="method">
+<div class="wrap">
+<h2>How this was checked, and what it leaves out</h2>
+<div class="cols">
+<ul class="list">
+<li><b>Motor model.</b> First order plus dead time, fitted to the position channel of output.txt, the only free-running step in the repo: K&nbsp;=&nbsp;32.4&nbsp;counts/s per tick at the 400-tick scale, rescaled to 20.7 for 625 ticks. One step can't separate dead time from τ (their sum is 12–13&nbsp;ms), so the robustness check covers 0&nbsp;+&nbsp;12.9, 2&nbsp;+&nbsp;10.3 and 4&nbsp;+&nbsp;7.9&nbsp;ms.</li>
+<li><b>Time base.</b> output.txt's time column is synthetic (200&nbsp;µs per row). If the real period differed, K and τ scale with it. That is one more reason to measure again.</li>
+<li><b>README reproduction.</b> The README's estimation figure was digitised and refitted with 2 poles and 1 zero (gain 68.3, poles at −83 and −1,120&nbsp;rad/s). With the README gains in Simulink form, this reproduces the Scope plot: the velocity target bottoms out at −1,063 at 0.615&nbsp;s, against about −1,200 at about 0.615&nbsp;s in the figure.</li>
+</ul>
+<ul class="list">
+<li><b>Simulation.</b> All PID blocks are the real pid_ctrl 0.1.1 C code, called from Python. The motor is discretised exactly at 0.1&nbsp;ms, the encoder is quantised to whole counts, and the load is a step of 60 PWM ticks.</li>
+<li><b>Not modelled:</b> friction and deadband, compliance and backlash in the strain-wave gear, supply sag, gravity that changes with pose, and encoder noise. Real moves will be rougher than these plots.</li>
+<li><b>Which axis.</b> Nothing in the repo records which axis the logs come from, so the numbers on this page describe whichever motor produced output.txt.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<footer class="band sea">
+<div class="wrap">
+<p>Reviewed from the public repository and its history up to commit b876479. Nothing in the repository was changed. Code references link to the exact lines on GitHub.</p>
+</div>
+</footer>
+
+<script type="application/json" id="data">{"hero":{"t":[0.0,0.01,0.02,0.03,0.04,0.05,0.06,0.07,0.08,0.09,0.1,0.11,0.12,0.13,0.14,0.15,0.16,0.17,0.18,0.19,0.2,0.21,0.22,0.23,0.24,0.25,0.26,0.27,0.28,0.29,0.3,0.31,0.32,0.33,0.34,0.35,0.36,0.37,0.38,0.39,0.4,0.41,0.42,0.43,0.44,0.45,0.46,0.47,0.48,0.49,0.5,0.51,0.52,0.53,0.54,0.55,0.56,0.57,0.58,0.59,0.6,0.61,0.62,0.63,0.64,0.65,0.66,0.67,0.68,0.69,0.7,0.71,0.72,0.73,0.74,0.75,0.76,0.77,0.78,0.79,0.8,0.81,0.82,0.83,0.84,0.85,0.86,0.87,0.88,0.89,0.9,0.91,0.92,0.93,0.94,0.95,0.96,0.97,0.98,0.99,1.0,1.01,1.02,1.03,1.04,1.05,1.06,1.07,1.08,1.09,1.1,1.11,1.12,1.13,1.14,1.15,1.16,1.17,1.18,1.19,1.2,1.21,1.22,1.23,1.24,1.25,1.26,1.27,1.28,1.29,1.3,1.31,1.32,1.33,1.34,1.35,1.36,1.37,1.38,1.39,1.4,1.41,1.42,1.43,1.44,1.45,1.46,1.47,1.48,1.49,1.5,1.51,1.52,1.53,1.54,1.55,1.56,1.57,1.58,1.59,1.6,1.61,1.62,1.63,1.64,1.65,1.66,1.67,1.68,1.69,1.7,1.71,1.72,1.73,1.74,1.75,1.76,1.77,1.78,1.79,1.8,1.81,1.82,1.83,1.84,1.85,1.86,1.87,1.88,1.89,1.9,1.91,1.92,1.93,1.94,1.95,1.96,1.97,1.98,1.99,2.0,2.01,2.02,2.03,2.04,2.05,2.06,2.07,2.08,2.09,2.1,2.11,2.12,2.13,2.14,2.15,2.16,2.17,2.18,2.19,2.2,2.21,2.22,2.23,2.24,2.25,2.26,2.27,2.28,2.29,2.3,2.31,2.32,2.33,2.34,2.35,2.36,2.37,2.38,2.39,2.4,2.41,2.42,2.43,2.44,2.45,2.46,2.47,2.48,2.49,2.5,2.51,2.52,2.53,2.54,2.55,2.56,2.57,2.58,2.59,2.6,2.61,2.62,2.63,2.64,2.65,2.66,2.67,2.68,2.69,2.7,2.71,2.72,2.73,2.74,2.75,2.76,2.77,2.78,2.79,2.8,2.81,2.82,2.83,2.84,2.85,2.86,2.87,2.88,2.89,2.9,2.91,2.92,2.93,2.94,2.95,2.96,2.97,2.98,2.99,3.0,3.01,3.02,3.03,3.04,3.05,3.06,3.07,3.08,3.09,3.1,3.11,3.12,3.13,3.14,3.15,3.16,3.17,3.18,3.19,3.2,3.21,3.22,3.23,3.24,3.25,3.26,3.27,3.28,3.29,3.3,3.31,3.32,3.33,3.34,3.35,3.36,3.37,3.38,3.39,3.4,3.41,3.42,3.43,3.44,3.45,3.46,3.47,3.48,3.49,3.5,3.51,3.52,3.53,3.54,3.55,3.56,3.57,3.58,3.59,3.6,3.61,3.62,3.63,3.64,3.65,3.66,3.67,3.68,3.69,3.7,3.71,3.72,3.73,3.74,3.75,3.76,3.77,3.78,3.79,3.8,3.81,3.82,3.83,3.84,3.85,3.86,3.87,3.88,3.89,3.9,3.91,3.92,3.93,3.94,3.95,3.96,3.97,3.98,3.99,4.0,4.01,4.02,4.03,4.04,4.05,4.06,4.07,4.08,4.09,4.1,4.11,4.12,4.13,4.14,4.15,4.16,4.17,4.18,4.19,4.2,4.21,4.22,4.23,4.24,4.25,4.26,4.27,4.28,4.29,4.3,4.31,4.32,4.33,4.34,4.35,4.36,4.37,4.38,4.39,4.4,4.41,4.42,4.43,4.44,4.45,4.46,4.47,4.48,4.49,4.5,4.51,4.52,4.53,4.54,4.55,4.56,4.57,4.58,4.59,4.6,4.61,4.62,4.63,4.64,4.65,4.66,4.67,4.68,4.69,4.7,4.71,4.72,4.73,4.74,4.75,4.76,4.77,4.78,4.79,4.8,4.81,4.82,4.83,4.84,4.85,4.86,4.87,4.88,4.89,4.9,4.91,4.92,4.93,4.94,4.95,4.96,4.97,4.98,4.99,5.0,5.01,5.02,5.03,5.04,5.05,5.06,5.07,5.08,5.09,5.1,5.11,5.12,5.13,5.14,5.15,5.16,5.17,5.18,5.19,5.2,5.21,5.22,5.23,5.24,5.25,5.26,5.27,5.28,5.29,5.3,5.31,5.32,5.33,5.34,5.35,5.36,5.37,5.38,5.39,5.4,5.41,5.42,5.43,5.44,5.45,5.46,5.47,5.48,5.49,5.5,5.51,5.52,5.53,5.54,5.55,5.56,5.57,5.58,5.59,5.6,5.61,5.62,5.63,5.64,5.65,5.66,5.67,5.68,5.69,5.7,5.71,5.72,5.73,5.74,5.75,5.76,5.77,5.78,5.79,5.8,5.81,5.82,5.83,5.84,5.85,5.86,5.87,5.88,5.89,5.9,5.91,5.92,5.93,5.94,5.95,5.96,5.97,5.98,5.99],"fw":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,9.9,34.3,61.2,88.5,115.9,143.2,170.6,197.9,225.2,252.6,280.0,307.3,334.7,362.0,389.3,416.7,444.0,471.4,498.7,526.1,553.4,580.8,608.1,635.5,662.8,690.2,717.5,744.9,772.2,799.6,826.9,854.3,881.6,909.0,936.3,963.7,991.0,1018.4,1045.7,1073.1,1100.4,1127.8,1155.1,1182.5,1209.8,1237.2,1264.5,1291.9,1319.2,1346.6,1373.9,1401.2,1428.6,1455.9,1483.3,1510.7,1538.0,1565.4,1592.7,1620.1,1647.4,1674.8,1702.1,1729.4,1756.8,1784.2,1811.5,1838.9,1866.2,1893.6,1920.9,1948.2,1975.6,2003.0,2030.3,2057.7,2085.0,2112.3,2139.7,2167.0,2194.4,2221.7,2249.1,2276.4,2303.8,2331.1,2358.5,2385.8,2413.2,2440.5,2467.9,2495.2,2522.6,2549.9,2577.3,2604.6,2631.9,2659.3,2686.7,2714.0,2741.4,2768.7,2796.1,2823.4,2850.8,2878.1,2905.5,2932.8,2960.1,2987.5,3014.9,3042.2,3069.6,3096.9,3124.2,3151.6,3178.9,3206.3,3233.7,3261.0,3288.4,3315.7,3343.0,3370.4,3397.8,3425.1,3452.4,3479.8,3507.2,3534.5,3561.9,3589.2,3616.6,3643.9,3671.2,3698.6,3726.0,3753.3,3780.6,3808.0,3835.3,3862.7,3890.0,3917.4,3944.7,3972.1,3999.4,4026.8,4054.1,4081.5,4108.8,4136.2,4163.5,4190.9,4218.2,4245.6,4272.9,4300.3,4327.6,4355.0,4382.3,4409.7,4437.0,4464.4,4491.7,4519.1,4546.4,4573.8,4601.1,4628.5,4655.8,4683.1,4710.5,4737.9,4765.2,4792.6,4819.9,4847.2,4874.6,4901.9,4929.3,4956.7,4984.0,5011.4,5038.7,5066.0,5093.4,5120.7,5148.1,5175.4,5202.8,5230.2,5257.5,5284.9,5312.2,5339.6,5366.9,5394.2,5421.6,5449.0,5476.3,5503.6,5531.0,5558.3,5585.7,5613.0,5640.4,5667.7,5695.1,5722.4,5749.8,5777.1,5804.5,5831.8,5859.2,5886.5,5913.9,5941.2,5968.6,5995.9,6023.3,6050.6,6078.0,6105.3,6132.7,6160.0,6187.4,6214.7,6242.1,6269.4,6296.8,6324.1,6351.4,6378.8,6406.1,6433.5,6460.9,6488.2,6515.6,6542.9,6570.2,6597.6,6624.9,6652.3,6679.7,6707.0,6734.4,6761.7,6789.0,6816.4,6843.7,6871.1,6898.4,6925.8,6953.2,6980.5,7007.8,7035.2,7062.5,7089.9,7117.2,7144.6,7171.9,7199.3,7226.6,7254.0,7281.3,7308.7,7336.0,7363.4,7390.7,7418.1,7445.4,7472.8,7500.1,7527.5,7554.8,7582.2,7609.5,7636.9,7664.2,7691.6,7718.9,7746.3,7773.6,7800.9,7828.3,7855.7,7883.0,7910.4,7937.7,7965.1,7992.4,8019.8,8047.1,8074.4,8101.8,8129.1,8156.5,8183.9,8211.2,8238.6,8265.9,8293.2,8320.6,8348.0,8375.3,8402.7,8430.0,8457.4,8484.7,8512.0,8539.4,8566.7,8594.1,8621.4,8648.8,8676.1,8703.5,8730.8,8758.2,8785.5,8812.9,8840.2,8867.6,8894.9,8922.3,8949.6,8977.0,9004.3,9031.7,9059.0,9086.4,9113.7,9141.1,9168.4,9195.8,9223.1,9250.5,9277.8,9305.2,9332.5,9359.9,9387.2,9414.6,9441.9,9469.3,9496.6,9523.9,9551.3,9578.7,9606.0,9633.3,9660.7,9688.1,9715.4,9742.8,9770.1,9797.1,9822.0,9844.0,9863.3,9880.3,9895.2,9908.2,9919.6,9929.6,9938.3,9945.9,9952.6,9958.5,9963.6,9968.1,9972.1,9975.6,9978.7,9981.3,9983.7,9985.7,9987.5,9989.1,9990.5,9991.7,9992.7,9993.6,9994.4,9995.2,9995.8,9996.3,9996.8,9997.2,9997.5,9997.8,9998.1,9998.2,9998.3,9998.5,9998.7,9998.9,9999.0,9999.0,9999.1,9999.1,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9999.0,9995.6,9988.6,9981.5,9975.2,9969.6,9964.6,9960.3,9956.6,9953.3,9950.4,9947.9,9945.7,9943.7,9942.0,9940.5,9939.2,9938.1,9937.1,9936.3,9935.5,9934.7,9934.1,9933.6,9933.2,9932.8,9932.5,9932.2,9931.9,9931.8,9931.7,9931.5,9931.3,9931.1,9931.0,9930.9,9930.9,9931.0,9931.0,9931.0,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9,9930.9],"pr":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,4.2,21.7,50.5,89.0,136.9,194.3,261.3,338.1,420.7,500.1,577.9,655.7,734.1,812.7,891.8,971.1,1050.5,1130.0,1209.7,1289.5,1369.2,1448.8,1529.1,1608.8,1688.9,1769.0,1848.7,1928.8,2008.9,2089.0,2168.8,2248.8,2328.8,2408.8,2488.9,2568.9,2648.9,2729.0,2809.0,2888.8,2968.7,3048.7,3128.7,3208.7,3288.7,3368.7,3448.6,3528.6,3608.6,3688.6,3768.6,3848.6,3928.6,4008.5,4088.5,4168.5,4248.5,4328.5,4408.5,4488.4,4568.4,4648.4,4728.4,4808.4,4888.4,4968.3,5048.3,5128.3,5208.3,5288.3,5368.3,5448.2,5528.2,5608.2,5688.2,5768.2,5848.2,5928.2,6008.1,6088.1,6168.1,6248.1,6328.1,6408.1,6488.0,6568.0,6648.0,6728.0,6808.3,6888.3,6968.3,7048.4,7128.4,7208.4,7288.5,7368.5,7448.5,7528.6,7608.6,7688.6,7768.7,7848.7,7928.7,8008.8,8088.8,8168.8,8248.8,8328.9,8408.9,8488.9,8569.0,8649.0,8728.8,8808.7,8888.7,8968.7,9048.7,9128.7,9208.7,9288.6,9368.6,9448.6,9528.6,9608.6,9688.6,9763.9,9826.8,9878.5,9920.3,9952.5,9975.0,9987.7,9991.0,9988.8,9989.5,9991.3,9993.3,9994.8,9996.1,9997.1,9997.8,9998.5,9998.9,9999.4,9999.5,9999.8,10000.2,10000.0,10000.2,10000.1,10000.0,10000.2,10000.1,10000.0,10000.2,10000.2,10000.1,10000.1,10000.0,10000.0,10000.3,10000.3,10000.3,10000.4,10000.4,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10001.0,10000.8,10000.7,10000.7,10000.7,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.2,10000.2,10000.2,10000.1,10000.1,10000.1,10000.0,10000.0,10000.1,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.4,10000.4,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10001.0,10000.8,10000.7,10000.7,10000.6,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.2,10000.2,10000.2,10000.1,10000.1,10000.1,10000.0,10000.0,10000.2,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.4,10000.4,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10001.0,10000.7,10000.7,10000.7,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.2,10000.2,10000.2,10000.1,10000.1,10000.1,10000.0,10000.0,10000.2,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.3,10000.4,10000.4,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10001.0,10000.7,10000.7,10000.7,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.2,9996.8,9991.4,9989.2,9989.6,9991.2,9993.1,9994.6,9995.9,9996.9,9997.7,9998.4,9998.8,9999.3,9999.4,9999.7,10000.1,10000.0,10000.1,10000.1,10000.0,10000.3,10000.2,10000.0,10000.0,10000.2,10000.2,10000.1,10000.1,10000.1,10000.0,10000.1,10000.3,10000.4,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10000.8,10000.7,10000.7,10000.7,10000.7,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.3,10000.2,10000.2,10000.2,10000.2,10000.1,10000.1,10000.1,10000.1,10000.0,10000.0,10000.1,10000.3,10000.3,10000.3,10000.3,10000.3,10000.4,10000.4,10000.4,10000.4,10000.5,10000.5,10000.5,10000.5,10000.5,10000.6,10000.6,10000.6,10000.6,10000.7,10000.7,10000.7,10000.7,10000.8,10000.8,10000.8,10000.8,10000.8,10000.9,10000.9,10000.9,10000.9,10001.0,10001.0,10001.0,10000.8,10000.7,10000.7,10000.7,10000.7,10000.6,10000.6,10000.6,10000.6,10000.5,10000.5,10000.5,10000.4,10000.4,10000.4,10000.4,10000.3,10000.3,10000.3,10000.3,10000.2,10000.2]},"readme":{"t":[0.0,0.002,0.004,0.006,0.008,0.01,0.012,0.014,0.016,0.018,0.02,0.022,0.024,0.026,0.028,0.03,0.032,0.034,0.036,0.038,0.04,0.042,0.044,0.046,0.048,0.05,0.052,0.054,0.056,0.058,0.06,0.062,0.064,0.066,0.068,0.07,0.072,0.074,0.076,0.078,0.08,0.082,0.084,0.086,0.088,0.09,0.092,0.094,0.096,0.098,0.1,0.102,0.104,0.106,0.108,0.11,0.112,0.114,0.116,0.118,0.12,0.122,0.124,0.126,0.128,0.13,0.132,0.134,0.136,0.138,0.14,0.142,0.144,0.146,0.148,0.15,0.152,0.154,0.156,0.158,0.16,0.162,0.164,0.166,0.168,0.17,0.172,0.174,0.176,0.178,0.18,0.182,0.184,0.186,0.188,0.19,0.192,0.194,0.196,0.198,0.2,0.202,0.204,0.206,0.208,0.21,0.212,0.214,0.216,0.218,0.22,0.222,0.224,0.226,0.228,0.23,0.232,0.234,0.236,0.238,0.24,0.242,0.244,0.246,0.248,0.25,0.252,0.254,0.256,0.258,0.26,0.262,0.264,0.266,0.268,0.27,0.272,0.274,0.276,0.278,0.28,0.282,0.284,0.286,0.288,0.29,0.292,0.294,0.296,0.298,0.3,0.302,0.304,0.306,0.308,0.31,0.312,0.314,0.316,0.318,0.32,0.322,0.324,0.326,0.328,0.33,0.332,0.334,0.336,0.338,0.34,0.342,0.344,0.346,0.348,0.35,0.352,0.354,0.356,0.358,0.36,0.362,0.364,0.366,0.368,0.37,0.372,0.374,0.376,0.378,0.38,0.382,0.384,0.386,0.388,0.39,0.392,0.394,0.396,0.398,0.4,0.402,0.404,0.406,0.408,0.41,0.412,0.414,0.416,0.418,0.42,0.422,0.424,0.426,0.428,0.43,0.432,0.434,0.436,0.438,0.44,0.442,0.444,0.446,0.448,0.45,0.452,0.454,0.456,0.458,0.46,0.462,0.464,0.466,0.468,0.47,0.472,0.474,0.476,0.478,0.48,0.482,0.484,0.486,0.488,0.49,0.492,0.494,0.496,0.498,0.5,0.502,0.504,0.506,0.508,0.51,0.512,0.514,0.516,0.518,0.52,0.522,0.524,0.526,0.528,0.53,0.532,0.534,0.536,0.538,0.54,0.542,0.544,0.546,0.548,0.55,0.552,0.554,0.556,0.558,0.56,0.562,0.564,0.566,0.568,0.57,0.572,0.574,0.576,0.578,0.58,0.582,0.584,0.586,0.588,0.59,0.592,0.594,0.596,0.598,0.6,0.602,0.604,0.606,0.608,0.61,0.612,0.614,0.616,0.618,0.62,0.622,0.624,0.626,0.628,0.63,0.632,0.634,0.636,0.638,0.64,0.642,0.644,0.646,0.648,0.65,0.652,0.654,0.656,0.658,0.66,0.662,0.664,0.666,0.668,0.67,0.672,0.674,0.676,0.678,0.68,0.682,0.684,0.686,0.688,0.69,0.692,0.694,0.696,0.698,0.7,0.702,0.704,0.706,0.708,0.71,0.712,0.714,0.716,0.718,0.72,0.722,0.724,0.726,0.728,0.73,0.732,0.734,0.736,0.738,0.74,0.742,0.744,0.746,0.748,0.75,0.752,0.754,0.756,0.758,0.76,0.762,0.764,0.766,0.768,0.77,0.772,0.774,0.776,0.778,0.78,0.782,0.784,0.786,0.788,0.79,0.792,0.794,0.796,0.798,0.8,0.802,0.804,0.806,0.808,0.81,0.812,0.814,0.816,0.818,0.82,0.822,0.824,0.826,0.828,0.83,0.832,0.834,0.836,0.838,0.84,0.842,0.844,0.846,0.848,0.85,0.852,0.854,0.856,0.858,0.86,0.862,0.864,0.866,0.868,0.87,0.872,0.874,0.876,0.878,0.88,0.882,0.884,0.886,0.888,0.89,0.892,0.894,0.896,0.898,0.9,0.902,0.904,0.906,0.908,0.91,0.912,0.914,0.916,0.918,0.92,0.922,0.924,0.926,0.928,0.93,0.932,0.934,0.936,0.938,0.94,0.942,0.944,0.946,0.948,0.95,0.952,0.954,0.956,0.958,0.96,0.962,0.964,0.966,0.968,0.97,0.972,0.974,0.976,0.978,0.98,0.982,0.984,0.986,0.988,0.99,0.992,0.994,0.996,0.998],"a":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,667.0,4141.0,7633.0,10648.0,13206.0,15360.0,17003.0,18106.0,18831.0,19317.0,19659.0,19912.0,20110.0,20273.0,20412.0,20534.0,20643.0,20743.0,20834.0,20917.0,20994.0,21066.0,21132.0,21194.0,21251.0,21304.0,21353.0,21399.0,21442.0,21481.0,21518.0,21552.0,21584.0,21613.0,21641.0,21666.0,21690.0,21712.0,21732.0,21751.0,21769.0,21785.0,21800.0,21815.0,21828.0,21840.0,21851.0,21862.0,21872.0,21881.0,21889.0,21897.0,21904.0,21911.0,21917.0,21923.0,21929.0,21934.0,21938.0,21943.0,21947.0,21951.0,21954.0,21957.0,21960.0,21963.0,21966.0,21968.0,21970.0,21973.0,21974.0,21976.0,21978.0,21980.0,21981.0,21982.0,21984.0,21985.0,21986.0,21987.0,21988.0,21989.0,21989.0,21990.0,21991.0,21992.0,21992.0,21993.0,21993.0,21994.0,21994.0,21995.0,21995.0,21995.0,21996.0,21996.0,21996.0,21996.0,21997.0,21997.0,21997.0,21997.0,21998.0,21998.0,21998.0,21998.0,21998.0,21998.0,21998.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,21999.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,22000.0,21888.0,21309.0,20797.0,19892.0,18835.0,17928.0,16670.0,15672.0,14554.0,13445.0,12545.0,11456.0,10598.0,9696.0,8826.0,8121.0,7309.0,6663.0,6006.0,5380.0,4869.0,4303.0,3848.0,3396.0,2971.0,2622.0,2250.0,1947.0,1654.0,1382.0,1157.0,928.0,738.0,562.0,401.0,266.0,137.0,28.0,-68.0,-153.0,-226.0,-287.0,-342.0,-386.0,-422.0,-454.0,-474.0,-495.0,-506.0,-512.0,-520.0,-516.0,-516.0,-510.0,-500.0,-494.0,-478.0,-468.0,-453.0,-436.0,-424.0,-404.0,-389.0,-371.0,-353.0,-339.0,-319.0,-304.0,-286.0,-269.0,-256.0,-238.0,-224.0,-209.0,-195.0,-183.0,-169.0,-158.0,-146.0,-134.0,-125.0,-114.0,-105.0,-96.0,-87.0,-80.0,-72.0,-65.0,-59.0,-53.0,-48.0,-42.0,-38.0,-33.0,-29.0,-25.0,-22.0,-19.0,-16.0,-13.0,-11.0,-9.0,-7.0,-5.0,-4.0,-2.0,-1.0,0.0,1.0,2.0,2.0,3.0,4.0,4.0,4.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,5.0,4.0,4.0,4.0,4.0,4.0,4.0,3.0,3.0,3.0,3.0,3.0,3.0,2.0,2.0,2.0,2.0,2.0,2.0,2.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0,-0.0],"b":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,2297.0,5927.0,9142.0,11434.0,12805.0,13395.0,13728.0,13848.0,13843.0,13929.0,13924.0,13897.0,13872.0,13850.0,13933.0,13928.0,13900.0,13874.0,13852.0,13935.0,13930.0,13902.0,13875.0,13895.0,13949.0,13924.0,13895.0,13869.0,13848.0,13932.0,13927.0,13899.0,13873.0,13851.0,13935.0,13929.0,13901.0,13875.0,13894.0,13948.0,13923.0,13894.0,13869.0,13848.0,13932.0,13926.0,13899.0,13873.0,13851.0,13935.0,13929.0,13901.0,13875.0,13894.0,13948.0,13923.0,13894.0,13869.0,13848.0,13932.0,13926.0,13899.0,13873.0,13893.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13899.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13847.0,13931.0,13926.0,13898.0,13873.0,13892.0,13947.0,13922.0,13893.0,13868.0,13888.0,13944.0,13919.0,13891.0,13866.0,13845.0,13929.0,13925.0,13897.0,13872.0,13892.0,13946.0,13921.0,13893.0,13868.0,13888.0,13943.0,13919.0,13891.0,13866.0,13845.0,13929.0,13925.0,13897.0,13872.0,13892.0,13946.0,13921.0,13893.0,13868.0,13888.0,13943.0,13919.0,13891.0,13866.0,13845.0,13929.0,13925.0,13897.0,13872.0,13892.0,13946.0,13921.0,13893.0,13868.0,13888.0,13943.0,13919.0,13891.0,13866.0,13887.0,13942.0,13918.0,13890.0,13865.0,13844.0,13929.0,13924.0,13897.0,13871.0,13891.0,13946.0,13921.0,13893.0,13868.0,13888.0,13943.0,13919.0,13891.0,13866.0,13887.0,13942.0,13918.0,13890.0,13865.0,13886.0,13941.0,13917.0,13889.0,13865.0,13886.0,13941.0,13917.0,13889.0,13865.0,13886.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13917.0,13889.0,13865.0,13885.0,13941.0,13839.0,13527.0,13118.0,12597.0,12044.0,11537.0,10970.0,10466.0,9915.0,9447.0,8943.0,8531.0,8097.0,7758.0,7365.0,7035.0,6731.0,6357.0,6021.0,5687.0,5480.0,5176.0,4978.0,4754.0,4477.0,4259.0,4059.0,3895.0,3695.0,3453.0,3283.0,3143.0,3046.0,2919.0,2759.0,2570.0,2459.0,2346.0,2206.0,2083.0,2022.0,1943.0,1842.0,1718.0,1683.0,1545.0,1476.0,1414.0,1376.0,1304.0,1263.0,1189.0,1132.0,1033.0,997.0,955.0,907.0,846.0,817.0,817.0,732.0,740.0,658.0,657.0,607.0,611.0,570.0,544.0,527.0,508.0,483.0,452.0,420.0,382.0,379.0,349.0,299.0,309.0,299.0,319.0,299.0,250.0,282.0,230.0,255.0,198.0,217.0,155.0,170.0,205.0,138.0,154.0,191.0,120.0,130.0,160.0,83.0,88.0,114.0,138.0,119.0,60.0,75.0,94.0,111.0,125.0,38.0,30.0,43.0]},"cur":{"dt_ms":0.303,"w":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0,2047.0],"q":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0,2047.0,2047.0,175.0,0.0,0.0,2047.0,2047.0,2047.0],"i":[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,2.0,7.0,15.0,26.0,41.0,58.0,79.0,101.0,126.0,152.0,180.0,208.0,237.0,264.0,292.0,318.0,342.0,364.0,385.0,403.0,420.0,434.0,446.0,457.0,466.0,473.0,479.0,484.0,488.0,491.0,493.0,495.0,497.0,498.0,498.0,499.0,499.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0,500.0]},"sensor":{"pts":[[0.299,176.0,"pid-current1.txt"],[0.499,526.0,"pid-current1.txt"],[0.699,1073.0,"pid-current1.txt"],[0.699,1142.0,"pid-current1.txt"],[0.099,10.0,"pid-current2.txt"],[0.149,42.0,"pid-current2.txt"],[0.2,80.0,"pid-current2.txt"],[0.25,126.0,"pid-current2.txt"]],"quad":2241,"lin":1323},"robust":[{"th":0.0,"tau":12.9,"g":0.7,"os":14.8,"st":1.35,"tr":15.8,"hold":0.34,"dip":10.1,"pwm":625},{"th":0.0,"tau":12.9,"g":1.0,"os":0.1,"st":1.35,"tr":19.6,"hold":0.46,"dip":10.4,"pwm":455},{"th":0.0,"tau":12.9,"g":1.3,"os":0.1,"st":1.38,"tr":30.7,"hold":0.59,"dip":10.7,"pwm":351},{"th":2.0,"tau":10.3,"g":0.7,"os":14.0,"st":1.35,"tr":14.8,"hold":0.74,"dip":10.3,"pwm":625},{"th":2.0,"tau":10.3,"g":1.0,"os":0.8,"st":1.35,"tr":20.8,"hold":0.03,"dip":10.9,"pwm":458},{"th":2.0,"tau":10.3,"g":1.3,"os":0.9,"st":1.38,"tr":32.2,"hold":0.86,"dip":11.4,"pwm":353},{"th":4.0,"tau":7.9,"g":0.7,"os":13.3,"st":1.34,"tr":14.0,"hold":0.69,"dip":10.6,"pwm":625},{"th":4.0,"tau":7.9,"g":1.0,"os":1.0,"st":1.35,"tr":22.4,"hold":0.95,"dip":11.5,"pwm":446},{"th":4.0,"tau":7.9,"g":1.3,"os":1.0,"st":1.38,"tr":33.6,"hold":0.19,"dip":12.5,"pwm":343}]}</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent);
+const NS = 'http://www.w3.org/2000/svg';
+const nf = (v, d = 0) => (v == null || !isFinite(v)) ? '–' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const mk = (tag, at, p) => { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); if (p) p.appendChild(e); return e; };
+const tx = (p, x, y, s, cls, a) => { const t = mk('text', { x, y, class: cls, 'text-anchor': a || 'start' }, p); t.textContent = s; return t; };
+const nearest = (xs, v) => { let lo = 0, hi = xs.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] < v) lo = m; else hi = m; } return Math.abs(xs[lo] - v) <= Math.abs(xs[hi] - v) ? lo : hi; };
+const ticks = (lo, hi, n) => { const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw)), r = raw / mag, st = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag, out = []; for (let v = Math.ceil(lo / st) * st; v <= hi + st * 1e-9; v += st) out.push(+v.toFixed(9)); return out; };
+const redraws = [];
+
+function label(p, x, y, s, c, a) {
+  const g = mk('g', {}, p);
+  const t = tx(g, 0, y, s, 'lb');
+  const w = t.getComputedTextLength();
+  const sx = a === 'end' ? x - w - 18 : x;
+  mk('line', { x1: sx, x2: sx + 12, y1: y - 5, y2: y - 5, class: 'ln ' + c + (c === 'rf' ? ' dash' : '') }, g);
+  t.setAttribute('x', sx + 17);
+}
+
+function chart(id, S) {
+  const box = document.getElementById(id);
+  const svg = mk('svg', { role: 'img', 'aria-label': S.aria }, box);
+  const tip = document.createElement('div');
+  tip.className = 'tip'; tip.hidden = true; box.appendChild(tip);
+  const M = { l: 52, r: 12, t: 26, b: 40, g: 42 };
+  let G = null;
+  function draw() {
+    const W = Math.max(280, box.clientWidth);
+    const H = M.t + S.panels.reduce((s, p) => s + p.h, 0) + M.g * (S.panels.length - 1) + M.b;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('width', W); svg.setAttribute('height', H);
+    svg.textContent = '';
+    const x0 = M.l, x1 = W - M.r, roomy = x1 - x0 >= 480;
+    const X = v => x0 + (v - S.xmin) / (S.xmax - S.xmin) * (x1 - x0);
+    const P = []; let top = M.t;
+    S.panels.forEach((p, k) => {
+      const y0 = top, y1 = top + p.h, Y = v => y1 - (v - p.lo) / (p.hi - p.lo) * (y1 - y0), span = p.hi - p.lo;
+      P.push({ p, Y, y0, y1 });
+      tx(svg, 8, y0 - 11, p.title, 'pt');
+      for (const v of ticks(p.lo, p.hi, p.n || 4)) { const y = Y(v); mk('line', { x1: x0, x2: x1, y1: y, y2: y, class: v === 0 ? 'base' : 'grid' }, svg); tx(svg, x0 - 7, y + 4, (p.yf || nf)(v), 'tk', 'end'); }
+      const cid = id + '-k' + k, cp = mk('clipPath', { id: cid }, svg);
+      mk('rect', { x: x0, y: y0 - 2, width: x1 - x0, height: p.h + 4 }, cp);
+      const g = mk('g', { 'clip-path': `url(#${cid})` }, svg);
+      (S.vl || []).forEach(v => mk('line', { x1: X(v.x), x2: X(v.x), y1: y0, y2: y1, class: 'vl' }, g));
+      (p.hl || []).forEach(h => mk('line', { x1: x0, x2: x1, y1: Y(h.y), y2: Y(h.y), class: 'ref' }, g));
+      p.series.forEach(s => {
+        const xs = s.x || S.x;
+        if (s.pts) { xs.forEach((xv, i) => mk('circle', { cx: X(xv), cy: Y(s.y[i]), r: 5, class: 'dot ' + s.c }, g)); return; }
+        let d = '', pen = false;
+        for (let i = 0; i < xs.length; i++) {
+          const v = s.y[i];
+          if (v == null) { pen = false; continue; }
+          d += (pen ? 'L' : 'M') + X(xs[i]).toFixed(1) + ',' + Y(Math.max(p.lo - span, Math.min(p.hi + span, v))).toFixed(1);
+          pen = true;
+        }
+        mk('path', { d, class: 'ln ' + s.c + (s.dash ? ' dash' : '') }, g);
+      });
+      (p.hl || []).forEach(h => { if (h.t) tx(svg, h.a === 'end' ? x1 - 4 : x0 + 6, Y(h.y) - 7, h.t, 'an', h.a); });
+      if (roomy) p.series.forEach(s => { if (!s.lab) return; const xs = s.x || S.x, i = nearest(xs, s.lab.x); label(svg, X(xs[i]) + (s.lab.dx || 0), Y(s.y[i]) + (s.lab.dy || 0), s.lab.t, s.c, s.lab.a); });
+      (p.notes || []).forEach(n => tx(svg, n.x === 'end' ? x1 - 4 : X(n.x), Y(n.y) + (n.dy || 0), n.t, 'an', n.a));
+      top = y1 + M.g;
+    });
+    (S.vl || []).forEach(v => tx(svg, X(v.x) + 6, P[0].y0 + 13, v.t, 'an'));
+    const L = P[P.length - 1];
+    for (const v of ticks(S.xmin, S.xmax, S.xn || 6)) tx(svg, X(v), L.y1 + 18, (S.xf || nf)(v), 'tk', 'middle');
+    tx(svg, x1, L.y1 + 35, S.xlab, 'tk', 'end');
+    const cross = mk('line', { x1: -10, x2: -10, y1: P[0].y0, y2: L.y1, class: 'cross' }, svg);
+    const dots = mk('g', {}, svg);
+    const hit = mk('rect', { x: x0, y: P[0].y0 - 10, width: x1 - x0, height: L.y1 - P[0].y0 + 10, class: 'hit' }, svg);
+    hit.addEventListener('pointermove', move);
+    hit.addEventListener('pointerdown', move);
+    hit.addEventListener('pointerleave', hide);
+    G = { W, X, P, x0, x1, cross, dots };
+  }
+  function move(e) {
+    const r = svg.getBoundingClientRect(), k = G.W / r.width;
+    const px = (e.clientX - r.left) * k, py = (e.clientY - r.top) * k;
+    G.dots.textContent = '';
+    let head, rows, cx;
+    if (S.hover) {
+      const P0 = G.P[0]; let j = 0, best = Infinity;
+      S.hover.forEach((h, i) => { const d = (G.X(h.x) - px) ** 2 + (P0.Y(h.y) - py) ** 2; if (d < best) { best = d; j = i; } });
+      const h = S.hover[j]; cx = G.X(h.x);
+      mk('circle', { cx, cy: P0.Y(h.y), r: 8, class: 'ring' }, G.dots);
+      head = h.head; rows = h.rows;
+    } else {
+      const i = nearest(S.x, S.xmin + (px - G.x0) / (G.x1 - G.x0) * (S.xmax - S.xmin));
+      cx = G.X(S.x[i]);
+      G.cross.setAttribute('x1', cx); G.cross.setAttribute('x2', cx);
+      G.P.forEach(({ p, Y }) => p.series.forEach(s => { const v = s.y[i]; if (s.x || v == null || v < p.lo || v > p.hi) return; mk('circle', { cx, cy: Y(v), r: 4, class: 'dot ' + s.c }, G.dots); }));
+      head = S.xt(S.x[i]); rows = S.rows(i);
+    }
+    tip.textContent = '';
+    const b = document.createElement('b'); b.textContent = head; tip.appendChild(b);
+    rows.forEach(([n, v, c]) => { const d = document.createElement('div'), i = document.createElement('i'), s = document.createElement('span'); i.className = 'sw ' + (c || 'none'); s.textContent = v; d.append(i, n, s); tip.appendChild(d); });
+    tip.hidden = false;
+    const left = cx / k + 14, tw = tip.offsetWidth;
+    tip.style.left = (left + tw > box.clientWidth ? Math.max(0, cx / k - tw - 14) : left) + 'px';
+  }
+  function hide() { tip.hidden = true; if (!G) return; G.cross.setAttribute('x1', -10); G.cross.setAttribute('x2', -10); G.dots.textContent = ''; }
+  const ro = new ResizeObserver(draw);
+  ro.observe(box);
+  redraws.push(draw);
+}
+
+function table(id, head, rows) {
+  document.getElementById(id).innerHTML = '<thead><tr>' + head.map((h, j) => `<th${j ? ' class="n"' : ''}>${esc(h)}</th>`).join('') + '</tr></thead><tbody>' +
+    rows.map(r => '<tr>' + r.map((c, j) => `<td${j ? ' class="n"' : ''}>${esc(c)}</td>`).join('') + '</tr>').join('') + '</tbody>';
+}
+
+/* hero: today's motor */
+const H = D.hero, T = H.t;
+const toGo = a => a.map((p, i) => T[i] < 0.1 ? null : 10000 - p);
+const fwGo = toGo(H.fw), prGo = toGo(H.pr);
+chart('c-hero', {
+  aria: 'Simulated position for a 10,000-count move. Firmware as written gets within 10 counts after 3.8 seconds and ends 69 counts short under load. The fixed and retuned loop arrives after 1.35 seconds and holds within 1 count.',
+  x: T, xmin: 0, xmax: 6, xn: 6, xlab: 'Time (s)', xt: v => nf(v, 2) + ' s',
+  vl: [{ x: 4.5, t: 'Load step' }],
+  panels: [
+    { h: 200, lo: 0, hi: 11000, n: 5, title: 'Position (counts)', hl: [{ y: 10000, t: 'Target 10,000' }],
+      series: [{ y: H.fw, c: 'fw', lab: { x: 2.2, dx: 10, dy: 24, t: 'Firmware as written' } },
+               { y: H.pr, c: 'pr', lab: { x: 1.6, dy: 22, t: 'Fixed and retuned' } }] },
+    { h: 120, lo: -20, hi: 100, n: 4, title: 'Distance from target, zoomed (counts)',
+      series: [{ y: fwGo, c: 'fw' }, { y: prGo, c: 'pr' }],
+      notes: [{ x: 'end', y: 69, dy: 17, a: 'end', t: '69 short' }, { x: 'end', y: 0, dy: 15, a: 'end', t: 'within 1' }] }
+  ],
+  rows: i => [['Firmware as written', nf(H.fw[i]) + ' counts', 'fw'], ['Fixed and retuned', nf(H.pr[i]) + ' counts', 'pr']]
+});
+table('t-hero', ['Time (s)', 'Firmware as written (counts)', 'Fixed and retuned (counts)', 'Firmware: distance to go', 'Fixed: distance to go'],
+  T.map((t, i) => i).filter(i => i % 25 === 0).map(i => [nf(T[i], 2), nf(H.fw[i]), nf(H.pr[i]), nf(fwGo[i], 1), nf(prGo[i], 1)]));
+
+/* README model: Simulink intent vs firmware law */
+const R = D.readme;
+chart('c-readme', {
+  aria: 'Simulated motor speed on the README model. The README design cruises at 22,000 counts per second; the firmware control law cruises at about 13,900.',
+  x: R.t, xmin: 0, xmax: 1, xn: 5, xlab: 'Time (s)', xf: v => nf(v, 1), xt: v => nf(v, 3) + ' s',
+  panels: [{ h: 220, lo: -2000, hi: 26000, n: 5, title: 'Motor speed (counts/s)',
+    series: [{ y: R.a, c: 'rf', dash: true, lab: { x: 0.2, dy: -12, t: 'README design: 22,000' } },
+             { y: R.b, c: 'fw', lab: { x: 0.2, dy: 24, t: 'Firmware as written: 13,900' } }] }],
+  rows: i => [['README design', nf(R.a[i]) + ' counts/s', 'rf'], ['Firmware as written', nf(R.b[i]) + ' counts/s', 'fw']]
+});
+table('t-readme', ['Time (s)', 'README design (counts/s)', 'Firmware as written (counts/s)'],
+  R.t.map((t, i) => i).filter(i => i % 25 === 0).map(i => [nf(R.t[i], 2), nf(R.a[i]), nf(R.b[i])]));
+
+/* locked-rotor sensor */
+const SN = D.sensor, dc = Array.from({ length: 81 }, (_, i) => i / 100);
+chart('c-sensor', {
+  aria: 'Locked-rotor sensor reading against PWM duty. Readings rise with the square of duty, from 10 mV at 10% to about 1,100 mV at 70%, well above the 256 mV full scale used today.',
+  x: dc, xmin: 0, xmax: 0.8, xn: 4, xlab: 'PWM duty', xf: v => nf(v * 100) + '%',
+  panels: [{ h: 190, lo: 0, hi: 1300, n: 4, title: 'Reading (mV)', hl: [{ y: 256, t: 'Full scale today: 256 mV', a: 'end' }],
+    series: [{ y: dc.map(d => SN.quad * d * d), c: 'rf', dash: true },
+             { x: SN.pts.map(p => p[0]), y: SN.pts.map(p => p[1]), c: 'fw', pts: true }] }],
+  hover: SN.pts.map(([d, mv, f]) => ({ x: d, y: mv, head: 'Duty ' + nf(d * 100) + '%',
+    rows: [['Reading', nf(mv) + ' mV', 'pt'], ['Fit', nf(SN.quad * d * d) + ' mV', 'rf'], ['Log', f, 'none']] }))
+});
+table('t-sensor', ['Duty', 'Reading (mV)', 'Fit (mV)', 'Log'], SN.pts.map(([d, mv, f]) => [nf(d * 100, 1) + '%', nf(mv), nf(SN.quad * d * d), f]));
+
+/* current loop small multiples */
+const CU = D.cur, ms = CU.w.map((_, i) => +(i * CU.dt_ms).toFixed(3));
+const pan = (title, y, c) => ({ h: 74, lo: 0, hi: 2200, n: 2, title, hl: [{ y: 500 }], series: [{ y, c }] });
+chart('c-cur', {
+  aria: 'Simulated current loop. As written the reading jumps to the 2,047 full scale and stays there. Driving one direction with kp 100 oscillates between 0 and 2,047. Integral only settles at the 500 target.',
+  x: ms, xmin: 0, xmax: 36, xn: 6, xlab: 'Time (ms)', xt: v => nf(v, 1) + ' ms',
+  panels: [pan('As written, kp 100', CU.w, 'fw'), pan('One direction, kp 100', CU.q, 'fw'), pan('One direction, integral only', CU.i, 'pr')],
+  rows: i => [['As written', nf(CU.w[i]), 'fw'], ['One direction, kp 100', nf(CU.q[i]), 'fw'], ['Integral only', nf(CU.i[i]), 'pr'], ['Target', i >= 10 ? '500' : '0', 'rf']]
+});
+table('t-cur', ['Time (ms)', 'As written', 'One direction, kp 100', 'Integral only'],
+  ms.map((t, i) => i).filter(i => i % 4 === 0).map(i => [nf(ms[i], 1), nf(CU.w[i]), nf(CU.q[i]), nf(CU.i[i])]));
+
+/* robustness bars */
+const gname = g => g === 1 ? 'Model gain' : g < 1 ? '30% less gain' : '30% more gain';
+document.getElementById('rob').innerHTML = D.robust.slice().sort((a, b) => a.g - b.g || a.th - b.th).map(r =>
+  `<div class="bar"><span class="bn">${esc(gname(r.g))}, dead time ${esc(nf(r.th))}&nbsp;ms, τ ${esc(nf(r.tau, 1))}&nbsp;ms</span><span class="bt"><i style="width:${(Math.min(r.os, 16) / 16 * 100).toFixed(1)}%"></i></span><span class="bv">${esc(nf(r.os, 1))}</span></div>`).join('');
+
+/* copy buttons */
+document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async () => {
+  const src = document.getElementById(btn.dataset.copy);
+  try { await navigator.clipboard.writeText(src.textContent); btn.textContent = 'Copied'; }
+  catch (err) { const rg = document.createRange(); rg.selectNodeContents(src); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(rg); btn.textContent = 'Selected, press Ctrl+C'; }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 2500);
+}));
+
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => redraws.forEach(f => f()));
+}
+</script>
+</body>
+</html>
