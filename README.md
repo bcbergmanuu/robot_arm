@@ -3,7 +3,7 @@
 ## Global specs
 
 - 6 axis with 6 pid controlled dc motors
-- 64 step/revolution encoder on each motor
+- quadrature encoder on each motor (64, 128 or 360 lines per revolution, see the table)
 - esp32s3 for each axis
 - custom motor [controller](https://github.com/bcbergmanuu/dc-motor-driver) PCB
 
@@ -17,16 +17,34 @@
 |---|---|---|---|---|---|
 |Hip | [<img src="assets/motor-hip.jpg" width="50" />](assets/motor-hip.jpg) | [faulhaber 2657cr 24v](https://www.faulhaber.com/en/products/series/2657cr/) | | strainwave 100x | IE2-128CPR |
 |Shoulder | [<img src="assets/shoulder-motor.jpg" width="50" />](assets/shoulder-motor.jpg) | [faulhaber 2657cr 12v](https://www.faulhaber.com/en/products/series/2657cr/) |[<img src="assets/shoulder-gear.jpg" width="50" />](assets/shoulder-gear.jpg) | [3.7x](https://www.faulhaber.com/en/products/series/261r/#1566) * strainwave 100x; | IE2-64CPR |
-|Ellbow  |[<img src="assets/motor-ellbow.jpg" width="50" />](assets/motor-ellbow.jpg) | [faulhaber 2642cr 12v](https://www.faulhaber.com/en/products/series/2642cr/) | [<img src="assets/gear-ellbow2.jpg" width="50" />](assets/gear-ellbow2.jpg) | [3.7x](https://www.faulhaber.com/en/products/series/261r/#1566) * strainwave 100x;  | [360CPR](https://docs.broadcom.com/docs/AS22-Kit-Encoder-DS102) |
+|Elbow  |[<img src="assets/motor-ellbow.jpg" width="50" />](assets/motor-ellbow.jpg) | [faulhaber 2642cr 12v](https://www.faulhaber.com/en/products/series/2642cr/) | [<img src="assets/gear-ellbow2.jpg" width="50" />](assets/gear-ellbow2.jpg) | [3.7x](https://www.faulhaber.com/en/products/series/261r/#1566) * strainwave 100x;  | [360CPR](https://docs.broadcom.com/docs/AS22-Kit-Encoder-DS102) |
 |Wrist bend |   |   |   |   |
-|wrist rotate     |   |[faulhaber 2224sr 12v](https://www.faulhaber.com/en/products/series/2224sr/#37029)   | strainwave 100x  | 128CPR   | 
+|Wrist rotate |   |[faulhaber 2224sr 12v](https://www.faulhaber.com/en/products/series/2224sr/#37029) |   | strainwave 100x | 128CPR |
 |Fingers   | [<img src="assets/wrist-rotate.jpg" width="50" />](assets/wrist-rotate.jpg) | [faulhaber 2224sr 12v](https://www.faulhaber.com/en/products/series/2224sr/#37029) |   |strainwave 100x  | IE2-128cpr |
 
 
-## Intereseting parts
+## Interesting parts
 ![strain wave flange 202 teeth](assets/strainwave-100.jpg)
 
+## Firmware modes and tuning
+
+`JOINT_MODE` in [main/joint_config.h](main/joint_config.h) selects what the firmware does after reset.
+All tuning settings are in that file.
+
+|Mode |What it does |
+|---|---|
+|`JOINT_MODE_LEGACY` (default) |The original experiment: open-loop 35% PWM pulses, log printed after 700 samples |
+|`JOINT_MODE_IDENTIFY` |Open-loop PWM steps at 1 kHz. [tools/fit_plant.py](tools/fit_plant.py) fits the motor model to the log and prints the settings to paste |
+|`JOINT_MODE_CONTROL` |Closed loop: trapezoidal move, position P, velocity PI with feed-forward, safety trips. [tools/plot_moves.py](tools/plot_moves.py) plots each move |
+
+[TUNING.md](TUNING.md) is the step-by-step tuning plan. [tools/host_sim](tools/host_sim) runs the same
+sequence code on a PC against a simulated motor, to try settings before flashing.
+
 ## PID calculations
+
+The MATLAB script below, `tfest_fit.py` and `PythonTfest.ipynb` were used for the original cascade.
+For the new modes, use `tools/fit_plant.py` (see TUNING.md).
+
 script:
 ```
 load("motor_data_c.mat")
