@@ -7,7 +7,7 @@
 
 void createSystemTasks();
 
-extern TaskHandle_t taskHandle_adc, taskHandle_pid;  
+extern TaskHandle_t taskHandle_adc, taskHandle_mode;
 
 #endif
 

@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOSConfig.h"
@@ -7,7 +8,12 @@
 
 static const char *tag = "storage";
 
-const char *nvs_pid_keys[pid_control_count] = {"pid_vel", "pid_pos"};
+// One key per controller, in enum order (was {"pid_vel", "pid_pos"}: shifted by one, third key NULL).
+const char *nvs_pid_keys[pid_control_count] = {
+    [pid_torque] = "pid_trq",
+    [pid_velocity] = "pid_vel",
+    [pid_position] = "pid_pos",
+};
 
 pid_ctrl_parameter_store pid_stored_values[pid_control_count];
 
@@ -31,11 +37,11 @@ int store_nvs(uint64_t *values, const char **keys, size_t amount) {
 
     for (size_t i = 0; i < amount; i++)  {    
         
-        int err = 0;
-        ESP_LOGI(tag, "NVS store key:%s, value:%i", keys[i], values[i]);
+        ESP_LOGI(tag, "NVS store key:%s, value:%" PRIu64, keys[i], values[i]);
         err = nvs_set_u64(nvs_handle, keys[i], values[i]);
         if (err != ESP_OK) {
             ESP_LOGE(tag, "nvs write failed");
+            nvs_close(nvs_handle);
             return err;
         }     
     }
@@ -43,6 +49,7 @@ int store_nvs(uint64_t *values, const char **keys, size_t amount) {
     err = nvs_commit(nvs_handle);
     if (err != ESP_OK) {
         ESP_LOGE(tag, "Failed to commit NVS changes!");
+        nvs_close(nvs_handle);
         return err;
     }
     nvs_close(nvs_handle);
@@ -66,7 +73,7 @@ int read_nvs(uint64_t *values, const char **keys, size_t amount) {
         
         switch (err) {
             case ESP_OK:
-                ESP_LOGI(tag, "read back value" PRIu16, values[i]);
+                ESP_LOGI(tag, "read back value %" PRIu64, values[i]);
                 break;
             case ESP_ERR_NVS_NOT_FOUND:
                 ESP_LOGW(tag, "The value is not initialized yet!");
