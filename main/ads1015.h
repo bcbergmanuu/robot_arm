@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #define I2C_MASTER_SCL_IO GPIO_NUM_6
 #define I2C_MASTER_SDA_IO GPIO_NUM_5
@@ -124,5 +125,7 @@ typedef enum {
 
 int read_adc(uint16_t *result);
 void run_ads1015adc(void *args);
+// Latest reading (0..2047) and when it was taken (esp_timer_get_time(); 0 = no reading yet).
+void ads1015_get_latest(uint16_t *value, int64_t *time_us);
 
 #endif

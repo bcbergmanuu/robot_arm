@@ -39,4 +39,10 @@ void set_controls(controls c);
 void executePid(uint16_t adc_value);
 int motor_pid_control_init();
 
+// Used by the identification and closed-loop modes (joint_modes.c), from the 1 kHz timer only.
+int32_t encoder_get_count(void);  // running encoder count since power-up (never cleared, raw sign)
+void motor_apply(float u);        // signed PWM ticks: >= 0 bdc_motor_forward(), < 0 reverse; clamped
+                                  // to JOINT_DUTY_MAX; does nothing after motor_trip()
+void motor_trip(void);            // PWM 0 and both driver inputs held low, latched until reset
+
 #endif
