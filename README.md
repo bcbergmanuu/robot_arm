@@ -45,6 +45,9 @@ or hold the BOOT button for 1 second.
 sequence code on a PC against a simulated motor, to try settings before flashing; `make test` there runs
 the unit tests.
 
+[docs/HANDOVER.md](docs/HANDOVER.md) records the controller review, what was fixed and how it was verified, and
+what is still open. [CLAUDE.md](CLAUDE.md) is the orientation for working on the code with Claude Code.
+
 ## PID calculations
 
 The MATLAB script below, `tfest_fit.py` and `PythonTfest.ipynb` were used for the original cascade.
