@@ -1,5 +1,5 @@
-/* host_sim.c - runs the firmware's own test sequences (main/joint_seq.c, main/joint_ctrl.c and the
- * real pid_ctrl) on a PC against a simulated motor, and prints exactly what the ESP32 prints.
+/* host_sim.c - runs the firmware's own test sequences (main/joint_seq.c, main/joint_ctrl.c, which
+ * includes the PI controller) on a PC against a simulated motor, and prints exactly what the ESP32 prints.
  *
  *   ./host_sim ident   > ident.txt && python ../fit_plant.py ident.txt
  *   ./host_sim control > moves.txt && python ../plot_moves.py moves.txt
@@ -130,13 +130,7 @@ static uint32_t adc_age_us(const motor_t *m, double t)
     return 300;                                                 /* 3300 samples/s */
 }
 
-static const joint_safety_t safety = {
-    .travel_limit = JOINT_TRAVEL_LIMIT,
-    .follow_max = JOINT_FOLLOW_MAX,
-    .adc_trip = JOINT_ADC_TRIP,
-    .adc_trip_ticks = (uint32_t)JOINT_ADC_TRIP_MS * 1000u / JOINT_TS_US,
-    .adc_stale_us = (uint32_t)JOINT_ADC_STALE_MS * 1000u,
-};
+static const joint_safety_t safety = JOINT_SAFETY_CONFIG;
 
 static double apply_limits(float u)   /* what motor_apply() does: clamp and round to whole ticks */
 {
@@ -190,7 +184,7 @@ static int run_control(motor_t *m, const joint_ctrl_cfg_t *cc, const joint_run_c
     int tail = -1;                    /* ticks left after the sequence ended or tripped */
     for (uint32_t k = 0; k < 600000 && tail != 0; k++, tail -= tail > 0) {
         const double t = k * JOINT_TS;
-        const float uc = joint_run_tick(&r, motor_count(m, t), motor_adc(m, u), adc_age_us(m, t));
+        const float uc = joint_run_tick(&r, motor_count(m, t), JOINT_TS, motor_adc(m, u), adc_age_us(m, t));
         const uint32_t ev = joint_run_take_events(&r);
         u = (ev & JOINT_EVT_FAULT) || r.fault ? 0 : apply_limits(uc);
         motor_tick(m, u, t);

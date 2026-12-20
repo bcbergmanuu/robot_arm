@@ -44,6 +44,7 @@ const char *joint_fault_name(joint_fault_t f)
     case JOINT_FAULT_OVERCURRENT: return "overcurrent";
     case JOINT_FAULT_REVERSED:    return "reversed";
     case JOINT_FAULT_STALLED:     return "stalled";
+    case JOINT_FAULT_SATURATED:   return "saturated";
     }
     return "unknown";
 }
@@ -67,10 +68,26 @@ const char *joint_fault_text(joint_fault_t f)
         return "the joint ran fast against a large PWM: JOINT_ENCODER_SIGN or the motor wires are reversed "
                "(run the identification), or something forced the joint";
     case JOINT_FAULT_STALLED:
-        return "half PWM or more for 50 ms and the encoder count hardly moved: motor supply off, motor or "
-               "encoder unplugged, or the joint is blocked (end stop)";
+        return "JOINT_STALL_PWM_PCT or more PWM for JOINT_STALL_MS and the encoder count hardly moved: motor "
+               "supply off, motor or encoder unplugged, the joint is blocked (end stop), or it needs that much "
+               "PWM just to hold against gravity (then raise JOINT_STALL_PWM_PCT)";
+    case JOINT_FAULT_SATURATED:
+        return "the PWM sat at its limit for longer than JOINT_SAT_TRIP_MS (or for over 20% of the time): "
+               "the loop is unstable or the move asks for more than the motor can give. Lower JOINT_WC and "
+               "JOINT_KP_POS, or JOINT_MOVE_VMAX and JOINT_MOVE_AMAX";
     }
     return "unknown fault";
+}
+
+/* ---- Arming ------------------------------------------------------------------------------------- */
+
+bool joint_arm_update(joint_arm_t *a, int ch, bool button_down, uint32_t dt_ms)
+{
+    if (ch == JOINT_ARM_KEY) {
+        return true;
+    }
+    a->held_ms = button_down ? a->held_ms + dt_ms : 0;
+    return a->held_ms >= JOINT_ARM_HOLD_MS;
 }
 
 /* ---- Identification: open-loop PWM steps -------------------------------------------------------- */
@@ -167,38 +184,59 @@ void joint_ident_print(const joint_ident_t *s)
 
 enum { RUN_HOLD = 0, RUN_MOVE, RUN_DONE, RUN_FAULT };
 
-/* Reversed-drive check: PWM at >= 50% one way while the measured speed is >= 20% of top speed the
- * other way, for 30 ms. A correctly wired joint cannot do that: decelerating from 20% of top speed
- * with half PWM against it takes less than 10 ms. A reversed encoder (positive feedback) does it
- * within tens of milliseconds of reaching full PWM, long before the following error trips. */
-#define REVERSED_PWM   0.5f
+/* Reversed-drive check (defaults: PWM at >= 50% one way while the measured speed is >= 20% of top
+ * speed the other way, for 30 ms). A correctly wired joint cannot do that: decelerating from 20% of
+ * top speed with half PWM against it takes less than 10 ms. A reversed encoder (positive feedback)
+ * does it within tens of milliseconds of reaching full PWM, long before the following error trips. */
 #define REVERSED_SPEED 0.2f
-#define REVERSED_MS    30u
 
 static bool running_reversed(joint_run_t *r, float u)
 {
-    const float top = r->ccfg.K * r->ctrl.duty_max;
-    const bool against = (u >= REVERSED_PWM * r->ctrl.duty_max && r->ctrl.vel <= -REVERSED_SPEED * top) ||
-                         (u <= -REVERSED_PWM * r->ctrl.duty_max && r->ctrl.vel >= REVERSED_SPEED * top);
+    if (r->safety.reversed_pwm_pct == 0) {
+        return false;
+    }
+    const float top = r->ccfg.K * r->ctrl.duty_max, pwm = r->safety.reversed_pwm_pct * 0.01f * r->ctrl.duty_max;
+    const bool against = (u >= pwm && r->ctrl.vel <= -REVERSED_SPEED * top) ||
+                         (u <= -pwm && r->ctrl.vel >= REVERSED_SPEED * top);
     r->reversed_ticks = against ? r->reversed_ticks + 1 : 0;
-    return r->reversed_ticks >= REVERSED_MS * 1000u / JOINT_TS_US;
+    return r->reversed_ticks >= (r->safety.reversed_ticks ? r->safety.reversed_ticks : 1);
 }
 
-/* Stall check: PWM at >= 50% either way while the measured speed stays below 5% of top speed, for
- * 50 ms. A joint that can turn gets far faster than that within 50 ms at half PWM (unless tau is
+/* Stall check (defaults: PWM at >= 50% either way while the measured speed stays below 5% of top
+ * speed, for 50 ms). A joint that needs more than that to hold against gravity needs a higher
+ * JOINT_STALL_PWM_PCT. A joint that can turn gets far faster than that within 50 ms at half PWM (unless tau is
  * over ~0.25 s), and a locked rotor at half PWM reads above the over-current trip anyway. So this
  * catches what the current reading can't: motor supply off, motor or encoder unplugged. Without it
  * those run until the following error trips, at full PWM for a few hundred milliseconds. */
-#define STALLED_PWM    0.5f
 #define STALLED_SPEED  0.05f
-#define STALLED_MS     50u
 
 static bool stalled(joint_run_t *r, float u)
 {
+    if (r->safety.stall_pwm_pct == 0) {
+        return false;
+    }
     const float top = r->ccfg.K * r->ctrl.duty_max;
-    const bool stuck = fabsf(u) >= STALLED_PWM * r->ctrl.duty_max && fabsf(r->ctrl.vel) < STALLED_SPEED * top;
+    const bool stuck = fabsf(u) >= r->safety.stall_pwm_pct * 0.01f * r->ctrl.duty_max &&
+                       fabsf(r->ctrl.vel) < STALLED_SPEED * top;
     r->stalled_ticks = stuck ? r->stalled_ticks + 1 : 0;
-    return r->stalled_ticks >= STALLED_MS * 1000u / JOINT_TS_US;
+    return r->stalled_ticks >= (r->safety.stall_ticks ? r->safety.stall_ticks : 1);
+}
+
+/* Saturation check: a leaky count, +4 for each tick at the PWM limit and -1 for each tick below it.
+ * It trips after sat_trip_ticks in a row at the limit, or later when the PWM is at the limit more
+ * than 20% of the time: an oscillating loop, which no other trip catches because its following
+ * error stays small and its current and direction keep changing. A good tune never saturates. */
+static bool saturated(joint_run_t *r, float u)
+{
+    if (r->safety.sat_trip_ticks == 0) {
+        return false;
+    }
+    if (fabsf(u) >= r->ctrl.duty_max - 0.5f) {
+        r->sat_level += 4;
+    } else if (r->sat_level > 0) {
+        r->sat_level--;
+    }
+    return r->sat_level >= 4u * r->safety.sat_trip_ticks;
 }
 
 esp_err_t joint_run_init(joint_run_t *r, const joint_ctrl_cfg_t *ccfg, const joint_run_cfg_t *cfg,
@@ -297,7 +335,7 @@ static void finish_metrics(joint_run_t *r, int32_t pos, float u)
     m->rest_u = round32(u);
 }
 
-float joint_run_tick(joint_run_t *r, int32_t count, uint16_t adc, uint32_t adc_age_us)
+float joint_run_tick(joint_run_t *r, int32_t count, float dt, uint16_t adc, uint32_t adc_age_us)
 {
     if (!r->started) {
         r->count_prev = count;
@@ -315,7 +353,7 @@ float joint_run_tick(joint_run_t *r, int32_t count, uint16_t adc, uint32_t adc_a
     if (r->state == RUN_MOVE) {                       /* ... or follow the trajectory    */
         joint_traj_sample(&r->traj, (float)r->k * JOINT_TS, &p_ref, &v_ref, &a_ref);
     }
-    float u = joint_ctrl_tick(&r->ctrl, delta, p_ref, v_ref, a_ref);
+    float u = joint_ctrl_tick(&r->ctrl, delta, dt, p_ref, v_ref, a_ref);
     const int32_t pos = r->ctrl.pos;
     const float err = p_ref - (float)pos;
 
@@ -326,12 +364,16 @@ float joint_run_tick(joint_run_t *r, int32_t count, uint16_t adc, uint32_t adc_a
     if (f == JOINT_FAULT_NONE && stalled(r, u)) {
         f = JOINT_FAULT_STALLED;
     }
+    if (f == JOINT_FAULT_NONE && saturated(r, u)) {
+        f = JOINT_FAULT_SATURATED;
+    }
     if (f != JOINT_FAULT_NONE) {
         u = 0;
         r->fault = f;
         r->fault_pos = pos;
         r->fault_ref = round32(p_ref);
         r->fault_adc = adc;
+        r->fault_in_move = (r->state == RUN_MOVE);
         /* The log shows what led up to the trip, during a move or the first hold (a reversed
          * encoder runs away there). Between later moves the log belongs to the printing task. */
         r->fault_logged = (r->state == RUN_MOVE) || (r->state == RUN_HOLD && r->move < 0);
@@ -429,7 +471,7 @@ void joint_run_print_fault(const joint_run_t *r)
         print_log(r);
         print_summary(r);
     }
-    printf("#FAULT,reason=%s,move=%d,t_ms=%" PRIu32 ",pos=%" PRId32 ",p_ref=%" PRId32 ",adc=%u\n",
-           joint_fault_name(r->fault), r->move + 1, ticks_to_ms(r->ticks), r->fault_pos, r->fault_ref,
-           (unsigned)r->fault_adc);
+    printf("#FAULT,reason=%s,move=%d,during=%s,t_ms=%" PRIu32 ",pos=%" PRId32 ",p_ref=%" PRId32 ",adc=%u\n",
+           joint_fault_name(r->fault), r->move + 1, r->fault_in_move ? "move" : "hold", ticks_to_ms(r->ticks),
+           r->fault_pos, r->fault_ref, (unsigned)r->fault_adc);
 }

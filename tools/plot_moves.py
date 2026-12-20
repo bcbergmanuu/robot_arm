@@ -72,7 +72,9 @@ def print_table(name, summaries, faults):
                   f"  {s.get('final_err', '?'):>9}  {s.get('max_u', '?'):>7}  {s.get('sat_ms', '?'):>11}"
                   f"  {s.get('rest_u', '?'):>8}  {s.get('max_adc', '?'):>7}  {s.get('status', '?')}")
     for f in faults:
-        print(f"  FAULT: {f.get('reason')} at t={f.get('t_ms', '?')} ms during move {f.get('move')}, "
+        when = {"hold": f"while holding after move {f.get('move')}", "move": f"during move {f.get('move')}"}.get(
+            f.get("during"), f"around move {f.get('move')}")       # older logs have no during= field
+        print(f"  FAULT: {f.get('reason')} at t={f.get('t_ms', '?')} ms {when}, "
               f"position {f.get('pos')}, reference {f.get('p_ref')}, ADC {f.get('adc')}")
     print()
 

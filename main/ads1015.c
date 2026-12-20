@@ -8,6 +8,7 @@
 #include "driver/gpio.h"   
 #include "ads1015.h"
 #include "motor_pid.h"
+#include "joint_modes.h"
 #include "joint_config.h"
 
 static const char *TAG = "sigmaDeltaADC";
@@ -184,8 +185,8 @@ void run_ads1015adc(void *args) {
             } else {
                 read_errors++;
             }
-            if (JOINT_MODE == JOINT_MODE_LEGACY) {
-                executePid(adc_value);   // the original experiment runs at the ADC rate
+            if (JOINT_MODE == JOINT_MODE_LEGACY && joint_legacy_armed()) {
+                executePid(adc_value);   // the original experiment runs at the ADC rate, once armed
             }
         }
 

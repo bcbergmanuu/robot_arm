@@ -3,5 +3,11 @@
  * runs joint_seq.c, and prints the logs whenever the timer callback says one is complete. */
 #pragma once
 
+#include <stdbool.h>
+
 void joint_identify_task(void *arg);
 void joint_control_task(void *arg);
+void joint_idle_task(void *arg);      /* JOINT_MODE_IDLE: motor off, prints the encoder count       */
+void joint_legacy_arm_task(void *arg);/* JOINT_MODE_LEGACY: waits for arming, then lets the ADC task
+                                         run the original experiment                                */
+bool joint_legacy_armed(void);

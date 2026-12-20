@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdbool.h>
 #include "joint_ctrl.h"
 
 esp_err_t joint_ctrl_init(joint_ctrl_t *c, const joint_ctrl_cfg_t *cfg)
@@ -7,42 +8,43 @@ esp_err_t joint_ctrl_init(joint_ctrl_t *c, const joint_ctrl_cfg_t *cfg)
         !(cfg->kp_pos >= 0) || !(cfg->vel_tf >= 0) || !(cfg->u_fric >= 0)) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* PI zero on the plant pole (IMC): kp = wc*tau/K, ki = wc/K.  pid_ctrl sums raw errors, so
-     * ki is scaled by the period, and the error sum MUST get limits: left at 0 they clamp the
-     * integral to zero and the PI silently becomes a P controller. */
-    const float ki = cfg->wc / cfg->K * JOINT_TS;
-    pid_ctrl_config_t pc = { .init_param = {
-        .kp = cfg->wc * cfg->tau / cfg->K,
-        .ki = ki,
-        .kd = 0,
-        .max_output = cfg->duty_max,
-        .min_output = -cfg->duty_max,
-        .max_integral = cfg->duty_max / ki,     /* windup bounded to one full-scale output */
-        .min_integral = -cfg->duty_max / ki,
-        .cal_type = PID_CAL_TYPE_POSITIONAL,
-    } };
-    c->kp_vel = pc.init_param.kp;
+    /* PI zero on the plant pole (IMC): kp = wc*tau/K, ki = wc/K. The PI is written out here rather
+     * than using pid_ctrl, because its anti-windup has to see the feed-forward too (below). */
+    c->kp_vel = cfg->wc * cfg->tau / cfg->K;
     c->ki_vel = cfg->wc / cfg->K;
+    c->integ = 0;
     c->kp_pos = cfg->kp_pos;
     c->kv_ff = 1.0f / cfg->K;                   /* PWM needed to hold a speed             */
     c->ka_ff = cfg->tau / cfg->K;               /* extra PWM needed to accelerate          */
     c->u_fric = cfg->u_fric;
     c->duty_max = cfg->duty_max;
-    c->lpf_a = JOINT_TS / (cfg->vel_tf + JOINT_TS);
+    c->vel_tf = cfg->vel_tf;
     c->vel = 0; c->pos = 0;
-    return pid_new_control_block(&pc, &c->vel_pi);
+    return ESP_OK;
 }
 
-float joint_ctrl_tick(joint_ctrl_t *c, int32_t delta_counts, float p_ref, float v_ref, float a_ref)
+float joint_ctrl_tick(joint_ctrl_t *c, int32_t delta_counts, float dt, float p_ref, float v_ref, float a_ref)
 {
+    if (!(dt >= 0.25f * JOINT_TS)) dt = 0.25f * JOINT_TS;     /* also catches NaN */
+    if (dt > 5.0f * JOINT_TS)      dt = 5.0f * JOINT_TS;
     c->pos += delta_counts;
-    c->vel += c->lpf_a * ((float)delta_counts / JOINT_TS - c->vel);      /* counts/s */
+    c->vel += dt / (c->vel_tf + dt) * ((float)delta_counts / dt - c->vel);   /* counts/s */
     const float v_cmd = v_ref + c->kp_pos * (p_ref - (float)c->pos);
-    float u = 0;
-    pid_compute(c->vel_pi, v_cmd - c->vel, &u);
-    u += c->kv_ff * v_ref + c->ka_ff * a_ref;
-    if (v_ref > 0)      u += c->u_fric;          /* the trajectory gives v_ref = 0 exactly at rest, */
-    else if (v_ref < 0) u -= c->u_fric;          /* so this never chatters while holding            */
+    const float e = v_cmd - c->vel;
+    float ff = c->kv_ff * v_ref + c->ka_ff * a_ref;
+    if (v_ref > 0)      ff += c->u_fric;         /* the trajectory gives v_ref = 0 exactly at rest, */
+    else if (v_ref < 0) ff -= c->u_fric;         /* so this never chatters while holding            */
+    /* Anti-windup by conditional integration: while the whole output (feed-forward included) is
+     * at the PWM limit and the error pushes it further, the integral holds still. Otherwise it
+     * winds up during a saturated move and overshoots the target afterwards. */
+    const float u_try = c->kp_vel * e + c->integ + ff;
+    const bool pushing_out = (u_try >= c->duty_max && e > 0) || (u_try <= -c->duty_max && e < 0);
+    if (!pushing_out) {
+        c->integ += c->ki_vel * dt * e;
+        if (c->integ > c->duty_max)  c->integ = c->duty_max;
+        if (c->integ < -c->duty_max) c->integ = -c->duty_max;
+    }
+    float u = c->kp_vel * e + c->integ + ff;
     if (u > c->duty_max)  u = c->duty_max;
     if (u < -c->duty_max) u = -c->duty_max;
     return u;      /* signed: u >= 0 -> bdc_motor_forward(), else reverse(); speed = fabsf(u) */

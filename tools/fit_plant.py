@@ -253,6 +253,7 @@ def main():
 
     top = K * duty_max
     print("Paste into main/joint_config.h:")
+    print("#define JOINT_PLANT_MEASURED 1")
     print(f"#define JOINT_PLANT_K        {K:.2f}f")
     print(f"#define JOINT_PLANT_TAU      {tau:.4f}f")
     print(f"#define JOINT_PLANT_DEADTIME {theta:.4f}f")

@@ -25,6 +25,7 @@ build/
 # Host-side utilities (tools/host_sim), also when compiled on Windows
 *.exe
 tools/host_sim/host_sim
+tools/host_sim/test_joint
 
 # ESP-IDF specific build outputs
 *.bin

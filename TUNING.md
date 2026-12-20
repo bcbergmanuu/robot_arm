@@ -7,6 +7,10 @@ gains in small steps on the real arm, checking a printed summary after every run
 Every setting is in [main/joint_config.h](main/joint_config.h). Each joint has its own ESP32, so each
 joint gets its own copy of these values.
 
+> **This firmware has not run on a real arm yet.** It was written and reviewed with an AI assistant and
+> tested only in a PC simulator. For the first runs: use a bench supply with its current limit set low
+> (just enough to move the joint), keep a hand on the motor supply switch, and start with the hip.
+
 ## Before you start
 
 ### What you need
@@ -14,37 +18,51 @@ joint gets its own copy of these values.
 - ESP-IDF v6.1, as before: `idf.py build`, `idf.py -p <port> flash monitor`.
 - Python 3 with numpy, scipy and matplotlib for the two scripts in `tools/`:
   `pip install numpy scipy matplotlib`. Use your normal Python for these, not the ESP-IDF environment.
-- Optional: `make` and a C compiler, for the PC simulator in `tools/host_sim` (step 4).
+- Optional: `make` and a C compiler, for the PC simulator and the unit tests in `tools/host_sim` (step 4).
+  On Windows, `zig cc` works as the compiler (`pip install ziglang`, then `CC="python -m ziglang cc"`).
 
 ### Saving the output of a run
 
 The scripts read the serial output saved to a file. The ESP-IDF monitor can save it:
 
-1. `idf.py -p <port> flash monitor`
+1. `idf.py -p <port> flash monitor`. The board resets and waits: **nothing moves until you arm it**.
 2. Press **Ctrl+T, then Ctrl+L**. The monitor prints `Logging is enabled into file log.robot-arm-esp61.<date>.txt`.
-3. Press **Ctrl+T, then Ctrl+R** to reset the board, so the file holds the whole run from boot.
+3. Type **g** in the monitor (or hold the board's BOOT button for 1 second) to arm. The countdown starts.
 4. When the run has finished printing, press **Ctrl+T, Ctrl+L** again to close the file, and **Ctrl+]** to quit.
 5. Rename the file so you can find it again, for example `hip_ident1.txt` or `hip_wc80.txt`.
+
+To run again, reset the board (Ctrl+T, then Ctrl+R) and arm it again.
 
 Boot messages and other log lines in the file don't matter: the scripts only read the marked blocks.
 
 ### Safety, on every run
 
-- **All three modes move the motor shortly after every reset**, including the legacy mode.
-  The two new modes count down for 5 seconds first (`JOINT_START_DELAY_S`) and print a warning every second.
+- **The default mode, `JOINT_MODE_IDLE`, never moves the motor.** It prints the encoder count whenever
+  it changes: turn the joint by hand to check that the encoder works.
+- **The other modes wait to be armed after every reset** (flashing, the monitor connecting, a brownout, a
+  crash): type **g** in the monitor or hold the BOOT button for 1 second (`JOINT_ARM_GPIO`). Then they
+  count down for 5 seconds (`JOINT_START_DELAY_S`). If the last reset was a brownout, a crash or a
+  watchdog, the log says so in red: find the cause before arming again.
 - **To stop the motor at any time, switch the motor supply off.** The ESP32 can stay powered.
-- Start every run with the joint in the middle of its free range, and nothing in its way.
+- Arm with the joint in the middle of its free range, and nothing in its way. The travel limit counts
+  from where the joint is when you arm it.
+- `JOINT_MODE_LEGACY` (the original experiment) has **no** safety trips and always turns in reverse.
 - Any trip switches the PWM off and keeps it off until the next reset. The log says which check tripped
   (see *Troubleshooting*). These checks run in both new modes:
 
   | Trip | Fires when | Setting |
   |---|---|---|
-  | travel | the joint is more than this far from where the run started (after the countdown) | `JOINT_TRAVEL_LIMIT` |
+  | travel | the joint is more than this far from where it was armed | `JOINT_TRAVEL_LIMIT` |
   | following | reference and position are more than this far apart (closed loop only) | `JOINT_FOLLOW_MAX` |
   | overcurrent | the current reading stays at or above the trip level for a while | `JOINT_ADC_TRIP`, `JOINT_ADC_TRIP_MS` |
   | adc_stale | the current reading stops updating | `JOINT_ADC_STALE_MS` |
-  | reversed | half PWM or more makes the joint run fast the other way (closed loop only) | always on |
-  | stalled | half PWM or more for 50 ms and the joint hardly moves (closed loop only) | always on |
+  | saturated | the PWM sits at its limit for 200 ms, or more than 20% of the time for longer (closed loop only) | `JOINT_SAT_TRIP_MS` |
+  | reversed | half PWM or more makes the joint run fast the other way (closed loop only) | `JOINT_REVERSED_PWM_PCT`, `JOINT_REVERSED_MS` |
+  | stalled | half PWM or more for 50 ms and the joint hardly moves (closed loop only) | `JOINT_STALL_PWM_PCT`, `JOINT_STALL_MS` |
+
+  The current sensor reads roughly *duty × current* and clips above about a third of full PWM, so
+  `overcurrent` only catches a stall at high PWM. Below that, nothing but the supply's current limit
+  protects a blocked joint during the identification pulses.
 
 ### Units: encoder counts
 
@@ -76,9 +94,9 @@ In `main/joint_config.h`:
 ## Step 2: Measure the motor (identification)
 
 1. Set `#define JOINT_MODE           JOINT_MODE_IDENTIFY`.
-2. Build, flash and save the output (see above).
+2. Build, flash, arm and save the output (see above).
 
-What happens: after the countdown the motor stays off for 0.3 s. Then come six PWM pulses of 150 ms
+What happens: after arming and the countdown the motor stays off for 0.3 s. Then come six PWM pulses of 150 ms
 each: 20%, 40% and 60% of full PWM, each first forward and then backward, with 150 ms off between
 pulses. That takes about 2 seconds. Then the motor switches off and the log prints for about 5 seconds,
 ending with `#IDENT_END,samples=2101,status=ok`.
@@ -123,9 +141,10 @@ It prints a table with one row per pulse, notes, and the lines to paste. It also
   for the 20% pulses on a joint with a lot of friction. If no pulse moved, the script stops and lists
   what to check.
 
-Paste the printed lines into `main/joint_config.h`:
+Paste the printed lines into `main/joint_config.h`, replacing the ones there:
 
 ```c
+#define JOINT_PLANT_MEASURED 1
 #define JOINT_PLANT_K        ...
 #define JOINT_PLANT_TAU      ...
 #define JOINT_PLANT_DEADTIME ...
@@ -133,16 +152,18 @@ Paste the printed lines into `main/joint_config.h`:
 ```
 
 Note the **top speed** it prints (counts/s at full PWM) and the gain table: steps 5 to 8 use them.
-Write the four values down for this joint.
+Write the values down for this joint. `JOINT_MODE_CONTROL` refuses to build until `JOINT_PLANT_MEASURED`
+is 1, so the placeholder model can't be used by mistake.
 
 ## Step 4 (optional): Try the settings on the PC
 
 `tools/host_sim` runs the firmware's own sequence code on a PC against a simulated motor, and prints
-what the ESP32 would print. It needs pid_ctrl, which `idf.py build` downloads into `managed_components/`.
+what the ESP32 would print. `make test` runs the unit tests of the same code.
 
 ```
 cd tools/host_sim
 make
+make test
 ./host_sim control --fric=<your JOINT_U_FRICTION> --noise=2 > sim.txt
 python ../plot_moves.py sim.txt
 ```
@@ -158,13 +179,13 @@ wrong model does. The top of `host_sim.c` lists all options.
    - `JOINT_WC` 40 and `JOINT_KP_POS` 10 (the defaults).
    - `JOINT_MOVE_VMAX` at most a quarter of the top speed from step 3. The default 3000 counts/s is fine
      unless the top speed is below 12000.
-   - `JOINT_MOVE_DIST` comfortably inside `JOINT_TRAVEL_LIMIT`.
-2. Build, flash and save the output.
+   - `JOINT_MOVE_DIST` comfortably inside `JOINT_TRAVEL_LIMIT` (the build stops if it isn't inside).
+2. Build, flash, arm and save the output.
 
-Read the lines printed before the countdown: the gains, the estimated phase margin, the speed as a
+Read the lines printed before arming: the gains, the estimated phase margin, the speed as a
 percentage of the top speed, and any warnings.
 
-What happens: after the countdown, the joint holds its position for 0.5 s. Then it moves out by
+What happens: after arming and the countdown, the joint holds its position for 0.5 s. Then it moves out by
 `JOINT_MOVE_DIST` and back, three times. After each move it prints the log of that move and a
 summary line, and holds position meanwhile. At the end it prints `all 6 moves done; holding position`
 and keeps holding until reset.
@@ -255,7 +276,9 @@ amax and the trip settings. Then start again at step 1 for the next joint.
 For the shoulder and elbow, gravity adds a load that depends on the pose. The identification measures it
 as `Constant load`, and the integrator in the velocity loop holds it during moves. Identify and tune in
 a pose where the load is small, then do one run in the worst pose (the arm horizontal) and check
-`rest_u`, `max_follow` and `sat_ms` there.
+`rest_u`, `max_follow` and `sat_ms` there. If holding there needs half PWM or more (`rest_u` 312 or
+above), the `stalled` trip fires while the joint holds still: raise `JOINT_STALL_PWM_PCT` above
+`rest_u` / 624 × 100.
 
 ## Troubleshooting
 
@@ -266,9 +289,10 @@ a pose where the load is small, then do one run in the worst pose (the arm horiz
 | `adc_stale` | the current reading stopped updating, or never started | Check the ADS1015 wiring (SDA GPIO 5, SCL GPIO 6, ALERT/RDY GPIO 3). The boot log shows an ADS1015 error if it isn't found. Without the sensor, set `JOINT_ADC_STALE_MS` 0 |
 | `travel` | the joint went past `JOINT_TRAVEL_LIMIT` from where the run started | Identification: shorten the pulses (step 2). Closed loop: `JOINT_MOVE_DIST` too large, or the joint ran away |
 | `following` | reference and position drifted more than `JOINT_FOLLOW_MAX` apart | The move is faster than the motor can follow (lower vmax or amax), the model is off (identify again), or the joint is blocked |
-| `overcurrent` | the current reading stayed at or above `JOINT_ADC_TRIP` for `JOINT_ADC_TRIP_MS` | The joint is blocked or at an end stop, or the acceleration is too high |
+| `overcurrent` | the current reading stayed at or above `JOINT_ADC_TRIP` for `JOINT_ADC_TRIP_MS` | The joint is blocked or at an end stop, or the acceleration is too high. (It only fires at high PWM; see *Safety*) |
+| `saturated` | the PWM sat at its limit too long | Usually an unstable loop (oscillation, buzzing): go back to the last `JOINT_WC` and `JOINT_KP_POS` that passed. Otherwise the move asks too much: lower `JOINT_MOVE_AMAX` or `JOINT_MOVE_VMAX` |
 | `reversed` | half PWM or more, and the joint ran fast the other way | `JOINT_ENCODER_SIGN` is wrong, or the motor wires were swapped after the identification. Run step 2 again |
-| `stalled` | half PWM or more for 50 ms, and the joint hardly moved | The motor supply is off, the motor or encoder is unplugged, or the joint is blocked. The `adc=` value in the `#FAULT` line helps: near 0 means no motor current (supply or motor), high means blocked, in between means the motor turns but the encoder doesn't count |
+| `stalled` | half PWM or more for 50 ms, and the joint hardly moved | The motor supply is off, the motor or encoder is unplugged, the joint is blocked, or it needs that much PWM just to hold against gravity (step 10). The `adc=` value in the `#FAULT` line helps: near 0 means no motor current (supply or motor), high means blocked, in between means the motor turns but the encoder doesn't count |
 
 The `#FAULT` line gives the time, position, reference and current reading at the trip. `plot_moves.py`
 plots the move that tripped.

@@ -31,14 +31,19 @@
 `JOINT_MODE` in [main/joint_config.h](main/joint_config.h) selects what the firmware does after reset.
 All tuning settings are in that file.
 
+Every mode that moves the motor waits after each reset until you arm it: type `g` in the serial monitor
+or hold the BOOT button for 1 second.
+
 |Mode |What it does |
 |---|---|
-|`JOINT_MODE_LEGACY` (default) |The original experiment: open-loop 35% PWM pulses, log printed after 700 samples |
+|`JOINT_MODE_IDLE` (default) |Motor off. Prints the encoder count, to check the encoder by turning the joint by hand |
+|`JOINT_MODE_LEGACY` |The original experiment: open-loop 35% PWM pulses, log printed after 700 samples. No safety trips. The velocity column is now in counts/s (it was counts/µs) |
 |`JOINT_MODE_IDENTIFY` |Open-loop PWM steps at 1 kHz. [tools/fit_plant.py](tools/fit_plant.py) fits the motor model to the log and prints the settings to paste |
 |`JOINT_MODE_CONTROL` |Closed loop: trapezoidal move, position P, velocity PI with feed-forward, safety trips. [tools/plot_moves.py](tools/plot_moves.py) plots each move |
 
 [TUNING.md](TUNING.md) is the step-by-step tuning plan. [tools/host_sim](tools/host_sim) runs the same
-sequence code on a PC against a simulated motor, to try settings before flashing.
+sequence code on a PC against a simulated motor, to try settings before flashing; `make test` there runs
+the unit tests.
 
 ## PID calculations
 

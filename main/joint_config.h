@@ -12,15 +12,26 @@
 
 /* ---- What the firmware does after reset --------------------------------------------------- */
 #define JOINT_MODE_LEGACY    0  /* the original experiment: open-loop 35% PWM pulses driven by the
-                                   ADC task, log printed after 700 samples (unchanged behaviour)   */
+                                   ADC task, log printed after 700 samples. NO safety trips, and the
+                                   motor always turns in reverse (the original direction code)     */
 #define JOINT_MODE_IDENTIFY  1  /* plant identification: open-loop PWM steps at 1 kHz              */
 #define JOINT_MODE_CONTROL   2  /* closed loop: trajectory -> position P -> velocity PI + feed-fwd */
+#define JOINT_MODE_IDLE      3  /* motor off: prints the settings and the encoder count. Default,
+                                   so a fresh flash never moves the arm                            */
 
-#define JOINT_MODE           JOINT_MODE_LEGACY
+#define JOINT_MODE           JOINT_MODE_IDLE
 
-#if (JOINT_MODE != JOINT_MODE_LEGACY) && (JOINT_MODE != JOINT_MODE_IDENTIFY) && (JOINT_MODE != JOINT_MODE_CONTROL)
-#error "JOINT_MODE must be JOINT_MODE_LEGACY, JOINT_MODE_IDENTIFY or JOINT_MODE_CONTROL"
+#if (JOINT_MODE != JOINT_MODE_LEGACY) && (JOINT_MODE != JOINT_MODE_IDENTIFY) && \
+    (JOINT_MODE != JOINT_MODE_CONTROL) && (JOINT_MODE != JOINT_MODE_IDLE)
+#error "JOINT_MODE must be JOINT_MODE_IDLE, JOINT_MODE_LEGACY, JOINT_MODE_IDENTIFY or JOINT_MODE_CONTROL"
 #endif
+
+/* ---- Arming ------------------------------------------------------------------------------------- */
+/* In every mode that moves the motor, nothing moves after a reset (flashing, the monitor connecting,
+ * a brownout, a crash) until you arm it: type g in the serial monitor, or hold the arm button for
+ * 1 s. The countdown below then starts. Travel limits count from where the joint is when armed. */
+#define JOINT_ARM_GPIO       0       /* arm button, active low (GPIO 0 = the BOOT button on most
+                                        ESP32-S3 boards). -1: console only                           */
 
 /* ---- Hardware ------------------------------------------------------------------------------ */
 #define JOINT_DUTY_MAX       624     /* PWM limit [ticks]: 10 MHz / 16 kHz = 625 ticks per period, minus 1 */
@@ -30,7 +41,9 @@
 
 /* ---- Plant model: paste the lines tools/fit_plant.py prints --------------------------------- */
 /* The two values below are placeholders from the review (a fit to output.txt, whose time column
- * was synthetic). Replace them with your own identification run before tuning.                  */
+ * was synthetic). JOINT_MODE_CONTROL refuses to build until JOINT_PLANT_MEASURED is 1, which
+ * fit_plant.py prints along with your joint's own values.                                       */
+#define JOINT_PLANT_MEASURED 0
 #define JOINT_PLANT_K        20.7f   /* speed per PWM tick [counts/s per tick]                      */
 #define JOINT_PLANT_TAU      0.0103f /* mechanical time constant [s]                                */
 #define JOINT_PLANT_DEADTIME 0.0f    /* pure delay [s]; only used for the phase-margin estimate    */
@@ -75,3 +88,33 @@
 #define JOINT_ADC_TRIP_MS    100     /* ...for this long (a stall). JOINT_ADC_TRIP 0 = off          */
 #define JOINT_ADC_STALE_MS   50      /* trip when the current reading is older than this. 0 = off
                                         (set 0 to run without the ADS1015 fitted)                   */
+/* Closed loop only. Keep these on: they catch what the trips above can't.                       */
+#define JOINT_SAT_TRIP_MS    200     /* PWM at its limit this long in a row, or over 20% of the time
+                                        for longer: an unstable loop or an impossible move. 0 = off */
+#define JOINT_STALL_PWM_PCT  50      /* "stalled": |PWM| at least this % of full scale while the     */
+#define JOINT_STALL_MS       50      /* joint hardly moves, this long. Raise the % for a joint that
+                                        needs more than half PWM to hold against gravity             */
+#define JOINT_REVERSED_PWM_PCT 50    /* "reversed": |PWM| at least this % while the joint runs fast  */
+#define JOINT_REVERSED_MS    30      /* the other way, this long (encoder sign or motor wires)       */
+
+/* All the trips above, for joint_safety_t (used by the firmware and tools/host_sim alike). */
+#define JOINT_SAFETY_CONFIG {                                             \
+    .travel_limit = JOINT_TRAVEL_LIMIT,                                   \
+    .follow_max = JOINT_FOLLOW_MAX,                                       \
+    .adc_trip = JOINT_ADC_TRIP,                                           \
+    .adc_trip_ticks = (uint32_t)JOINT_ADC_TRIP_MS * 1000u / JOINT_TS_US,  \
+    .adc_stale_us = (uint32_t)JOINT_ADC_STALE_MS * 1000u,                 \
+    .sat_trip_ticks = (uint32_t)JOINT_SAT_TRIP_MS * 1000u / JOINT_TS_US,  \
+    .stall_pwm_pct = JOINT_STALL_PWM_PCT,                                 \
+    .stall_ticks = (uint32_t)JOINT_STALL_MS * 1000u / JOINT_TS_US,        \
+    .reversed_pwm_pct = JOINT_REVERSED_PWM_PCT,                           \
+    .reversed_ticks = (uint32_t)JOINT_REVERSED_MS * 1000u / JOINT_TS_US,  \
+}
+
+/* ---- Checks ---------------------------------------------------------------------------------- */
+#if (JOINT_MODE == JOINT_MODE_CONTROL) && !JOINT_PLANT_MEASURED
+#error "JOINT_MODE_CONTROL needs this joint's own motor model: run JOINT_MODE_IDENTIFY and tools/fit_plant.py, and paste the lines it prints (they include JOINT_PLANT_MEASURED 1)"
+#endif
+#if JOINT_TRAVEL_LIMIT && ((JOINT_MOVE_DIST >= JOINT_TRAVEL_LIMIT) || (-(JOINT_MOVE_DIST) >= JOINT_TRAVEL_LIMIT))
+#error "JOINT_MOVE_DIST must be smaller than JOINT_TRAVEL_LIMIT (both in counts; keep a good margin)"
+#endif

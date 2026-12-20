@@ -1,5 +1,11 @@
+#include <fcntl.h>
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
+#include "driver/gpio.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
@@ -19,13 +25,7 @@ static TaskHandle_t s_task;           /* the task that prints the logs     */
 static esp_timer_handle_t s_timer;    /* 1 kHz, runs the sequence          */
 static int64_t s_t0;
 
-static const joint_safety_t s_safety = {
-    .travel_limit = JOINT_TRAVEL_LIMIT,
-    .follow_max = JOINT_FOLLOW_MAX,
-    .adc_trip = JOINT_ADC_TRIP,
-    .adc_trip_ticks = MS_TO_TICKS(JOINT_ADC_TRIP_MS),
-    .adc_stale_us = JOINT_ADC_STALE_MS * 1000u,
-};
+static const joint_safety_t s_safety = JOINT_SAFETY_CONFIG;
 
 /* Encoder count (sign applied), current reading and its age. The reading is fetched before the
  * clock, so its age is never negative. */
@@ -56,6 +56,68 @@ static void start_timer(esp_timer_cb_t cb)
     ESP_ERROR_CHECK(esp_timer_start_periodic(s_timer, JOINT_TS_US));
 }
 
+/* ---- Arming ----------------------------------------------------------------------------------- */
+
+static const char *reset_reason_text(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "power-on";
+    case ESP_RST_EXT:      return "reset pin";
+    case ESP_RST_SW:       return "software restart";
+    case ESP_RST_USB:      return "USB (flashing or the monitor)";
+    case ESP_RST_BROWNOUT: return "BROWNOUT: the supply dipped (a motor surge on a shared supply?)";
+    case ESP_RST_PANIC:    return "CRASH (panic): see the backtrace above";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "WATCHDOG: something hung";
+    default:               return "other";
+    }
+}
+
+/* Blocks until the user arms the motor: 'g' in the serial monitor, or the arm button held for 1 s.
+ * Called after every reset by each mode that moves the motor, so a reset never restarts a run by
+ * itself. The motor driver is enabled but at PWM 0 meanwhile. */
+static void wait_for_arm(const char *what)
+{
+    const esp_reset_reason_t rr = esp_reset_reason();
+    if (rr == ESP_RST_BROWNOUT || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT ||
+        rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT) {
+        ESP_LOGE(TAG, "last reset: %s. Find the cause before arming again.", reset_reason_text(rr));
+    } else {
+        ESP_LOGI(TAG, "last reset: %s", reset_reason_text(rr));
+    }
+#if JOINT_ARM_GPIO >= 0
+    const gpio_config_t io = {
+        .pin_bit_mask = 1ULL << JOINT_ARM_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&io));
+#endif
+    const int fd = fileno(stdin);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);   /* poll the console, don't block */
+
+    joint_arm_t arm = {0};
+    for (uint32_t ms = 0;; ms += 10) {
+        if (ms % 5000 == 0) {
+            ESP_LOGW(TAG, "%s: motor OFF. Type %c in the monitor%s to arm (travel limits count from "
+                     "where the joint is now)", what, JOINT_ARM_KEY,
+                     JOINT_ARM_GPIO >= 0 ? ", or hold the arm button 1 s," : "");
+        }
+        unsigned char c;
+        const int ch = (read(fd, &c, 1) == 1) ? c : -1;
+        bool button = false;
+#if JOINT_ARM_GPIO >= 0
+        button = gpio_get_level(JOINT_ARM_GPIO) == 0;
+#endif
+        if (joint_arm_update(&arm, ch, button, 10)) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    ESP_LOGW(TAG, "ARMED");
+}
+
 static void countdown(void)
 {
     for (int s = JOINT_START_DELAY_S; s > 0; s--) {
@@ -69,6 +131,9 @@ static void log_trips(void)
     ESP_LOGI(TAG, "trips: travel %d counts, following error %d counts, current >= %d for %d ms, "
              "current reading older than %d ms (0 = off)",
              JOINT_TRAVEL_LIMIT, JOINT_FOLLOW_MAX, JOINT_ADC_TRIP, JOINT_ADC_TRIP_MS, JOINT_ADC_STALE_MS);
+    ESP_LOGI(TAG, "closed-loop trips: PWM at its limit %d ms, stalled at >= %d%% PWM for %d ms, "
+             "reversed at >= %d%% PWM for %d ms (0 = off)",
+             JOINT_SAT_TRIP_MS, JOINT_STALL_PWM_PCT, JOINT_STALL_MS, JOINT_REVERSED_PWM_PCT, JOINT_REVERSED_MS);
 }
 
 /* Logs are printed by busy-waiting on the UART (several seconds for a long log). Sleeping one tick
@@ -122,6 +187,7 @@ void joint_identify_task(void *arg)
         ESP_LOGI(TAG, "IDENTIFY: %d PWM steps of %d ms with %d ms at 0 between them, %" PRIu32 " samples at 1 kHz",
                  cfg.n_steps, JOINT_IDENT_ON_MS, JOINT_IDENT_OFF_MS, n);
         log_trips();
+        wait_for_arm("IDENTIFY");
         countdown();
         joint_ident_init(&s_ident, &cfg, &s_safety, log, n);
         s_task = xTaskGetCurrentTaskHandle();
@@ -151,7 +217,10 @@ static void control_tick_cb(void *arg)
     uint32_t adc_age_us;
     int64_t now;
     read_inputs(&count, &adc, &adc_age_us, &now);
-    const float u = joint_run_tick(&s_run, count, adc, adc_age_us);
+    static int64_t prev;                 /* the first tick sees one nominal period */
+    const float dt = prev ? (float)(now - prev) * 1e-6f : JOINT_TS;
+    prev = now;
+    const float u = joint_run_tick(&s_run, count, dt, adc, adc_age_us);
     const uint32_t events = joint_run_take_events(&s_run);
     if (events & JOINT_EVT_FAULT) {
         motor_trip();
@@ -223,6 +292,7 @@ void joint_control_task(void *arg)
     } else if (joint_run_init(&s_run, &ccfg, &rcfg, &s_safety, log, JOINT_LOG_CAPACITY) != ESP_OK) {
         ESP_LOGE(TAG, "invalid settings in joint_config.h: K, tau, wc, vmax and amax must be > 0");
     } else {
+        wait_for_arm("CONTROL");
         countdown();
         s_task = xTaskGetCurrentTaskHandle();
         start_timer(control_tick_cb);
@@ -245,5 +315,40 @@ void joint_control_task(void *arg)
             }
         }
     }
+    vTaskDelete(NULL);
+}
+
+/* ---- JOINT_MODE_IDLE --------------------------------------------------------------------------- */
+
+void joint_idle_task(void *arg)
+{
+    ESP_LOGI(TAG, "IDLE: motor off. Set JOINT_MODE in main/joint_config.h to identify or tune this joint.");
+    log_trips();
+    int32_t last = INT32_MIN;
+    for (;;) {                       /* turn the joint by hand to check the encoder and its sign */
+        const int32_t count = JOINT_ENCODER_SIGN * encoder_get_count();
+        if (count != last) {
+            ESP_LOGI(TAG, "encoder count %" PRId32, count);
+            last = count;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+/* ---- JOINT_MODE_LEGACY ------------------------------------------------------------------------- */
+
+static atomic_bool s_legacy_armed;
+
+bool joint_legacy_armed(void)
+{
+    return atomic_load(&s_legacy_armed);
+}
+
+void joint_legacy_arm_task(void *arg)
+{
+    ESP_LOGW(TAG, "LEGACY: the original open-loop test, 35%% PWM in reverse, with NO safety trips");
+    wait_for_arm("LEGACY");
+    countdown();
+    atomic_store(&s_legacy_armed, true);      /* the ADC task starts the experiment */
     vTaskDelete(NULL);
 }

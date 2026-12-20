@@ -23,6 +23,7 @@ typedef enum {
     JOINT_FAULT_OVERCURRENT,   /* current reading at/above the trip level for too long (stall)      */
     JOINT_FAULT_REVERSED,      /* closed loop: the joint runs fast against a large PWM               */
     JOINT_FAULT_STALLED,       /* closed loop: large PWM, but the encoder count hardly moves         */
+    JOINT_FAULT_SATURATED,     /* closed loop: PWM at its limit too much of the time (unstable loop) */
 } joint_fault_t;
 
 typedef struct {
@@ -31,6 +32,14 @@ typedef struct {
     uint16_t adc_trip;         /* ADS1015 code; 0 = off                                    */
     uint32_t adc_trip_ticks;   /* ticks the reading may stay at/above adc_trip             */
     uint32_t adc_stale_us;     /* maximum age of the current reading; 0 = off              */
+    uint32_t sat_trip_ticks;   /* closed loop: ticks at the PWM limit before a trip (a leaky
+                                  count: +4 per tick at the limit, -1 per tick below it, so it
+                                  also trips when the PWM is at the limit over 20% of the time
+                                  for long); 0 = off                                         */
+    uint8_t  stall_pwm_pct;    /* closed loop "stalled": |PWM| at or above this % of full scale */
+    uint32_t stall_ticks;      /* ...with hardly any speed, for this many ticks. 0 % = off      */
+    uint8_t  reversed_pwm_pct; /* closed loop "reversed": |PWM| at or above this % ...          */
+    uint32_t reversed_ticks;   /* ...while running fast the other way, this long. 0 % = off     */
     uint32_t oc_ticks;         /* internal: consecutive ticks at/above adc_trip            */
 } joint_safety_t;
 
@@ -39,6 +48,19 @@ joint_fault_t joint_safety_check(joint_safety_t *s, int32_t pos, const float *fo
                                  uint16_t adc, uint32_t adc_age_us);
 const char   *joint_fault_name(joint_fault_t f);   /* one word, used in the CSV markers */
 const char   *joint_fault_text(joint_fault_t f);   /* a sentence with the likely causes  */
+
+/* ---- Arming --------------------------------------------------------------------------------------- */
+/* After every reset (flashing, the monitor connecting, a brownout, a crash) the motor stays off until
+ * someone arms it: 'g' typed on the console, or the arm button held for JOINT_ARM_HOLD_MS. A stray
+ * byte or a short or bouncing contact does nothing. */
+#define JOINT_ARM_KEY     'g'
+#define JOINT_ARM_HOLD_MS 1000u
+
+typedef struct { uint32_t held_ms; } joint_arm_t;
+
+/* ch: a byte read from the console, or -1 for none; button_down: the arm button's state now;
+ * dt_ms: time since the previous call. Returns true once armed. */
+bool joint_arm_update(joint_arm_t *a, int ch, bool button_down, uint32_t dt_ms);
 
 /* The console UART is written by busy-waiting: a log of a few thousand lines takes several seconds,
  * and the task watchdog (5 s) warns when the idle task can't run that long. The firmware sets
@@ -119,12 +141,14 @@ typedef struct {
     uint32_t ticks;            /* ticks since the start                                */
     uint32_t reversed_ticks;   /* consecutive ticks running against the PWM            */
     uint32_t stalled_ticks;    /* consecutive ticks with a large PWM and no speed      */
+    uint32_t sat_level;        /* leaky count for the saturation trip                  */
     float    target;           /* target of the current or last move [counts]          */
     int32_t  count_prev;
     bool     started;
     joint_move_metrics_t m;
     joint_fault_t fault;
     bool     fault_logged;     /* the trip happened while logging (a move, or the first hold) */
+    bool     fault_in_move;    /* the trip happened during a move (not while holding)          */
     int32_t  fault_pos, fault_ref;
     uint16_t fault_adc;
     uint32_t events;
@@ -133,8 +157,9 @@ typedef struct {
 /* Returns ESP_ERR_INVALID_ARG for bad gains (see joint_ctrl_init) or vmax/amax <= 0. */
 esp_err_t joint_run_init(joint_run_t *r, const joint_ctrl_cfg_t *ccfg, const joint_run_cfg_t *cfg,
                          const joint_safety_t *safety, joint_move_sample_t *log, uint32_t log_cap);
-/* count: encoder count with JOINT_ENCODER_SIGN applied. Returns the PWM to apply [signed ticks]. */
-float    joint_run_tick(joint_run_t *r, int32_t count, uint16_t adc, uint32_t adc_age_us);
+/* count: encoder count with JOINT_ENCODER_SIGN applied; dt: measured time since the previous tick
+ * [s]. Returns the PWM to apply [signed ticks]. */
+float    joint_run_tick(joint_run_t *r, int32_t count, float dt, uint16_t adc, uint32_t adc_age_us);
 uint32_t joint_run_take_events(joint_run_t *r);   /* JOINT_EVT_* bits raised since the last call */
 void     joint_run_print_move(const joint_run_t *r);
 void     joint_run_print_fault(const joint_run_t *r);

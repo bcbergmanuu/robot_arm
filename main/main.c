@@ -18,6 +18,7 @@ void app_main(void)
             "LEGACY: the original open-loop pulse test",
             "IDENTIFY: open-loop PWM steps for tools/fit_plant.py",
             "CONTROL: closed-loop moves",
+            "IDLE: motor off",
       };
       ESP_LOGI(TAG, "JOINT_MODE %d, %s (set it in main/joint_config.h)", JOINT_MODE, mode_names[JOINT_MODE]);
       motor_pid_control_init();

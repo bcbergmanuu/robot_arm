@@ -34,6 +34,10 @@ void createSystemTasks() {
             create_task(joint_identify_task, "identify", 4096, 3, &taskHandle_mode);
       } else if (JOINT_MODE == JOINT_MODE_CONTROL) {
             create_task(joint_control_task, "control", 4096, 3, &taskHandle_mode);
+      } else if (JOINT_MODE == JOINT_MODE_LEGACY) {
+            create_task(joint_legacy_arm_task, "legacy_arm", 4096, 3, &taskHandle_mode);
+      } else {
+            create_task(joint_idle_task, "idle", 4096, 3, &taskHandle_mode);
       }
 
       // ESP_ERROR_CHECK(xTaskCreate(
